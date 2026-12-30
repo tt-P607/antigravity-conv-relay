@@ -7,7 +7,7 @@ Antigravity App（桌面端）跨对话、跨工作区与多机直连协作插�
 除 `list_nodes` 与本机专用的 `manage_network` 外，全部工具均支持可选 `node` 参数（不填默认本机，填远端节点名即可跨机操作）：
 
 - `list_nodes`：查看本机与所有已配对远端电脑的在线状态和延迟。
-- `manage_network`：本机专用跨机配网管理（检测系统/网卡/VPN 状态、无需重启插件实时热启停监听、生成 10 分钟一次性双向配对码、一次粘贴自动完成双向配对与防火墙诊断）。
+- `manage_network`：本机专用跨机配网管理（检测系统/网卡/VPN 状态、按安全规范自动生成并持久化记住专属 VPN 房间名和 14 位强密码、无需重启插件实时热启停监听、生成 10 分钟一次性双向配对码、一次粘贴自动完成双向配对与防火墙诊断）。
 - `list_projects`：读取全部 Antigravity 工作区项目（自定义项目名、关联目录与空项目，自动过滤后台内部项目）。
 - `list_conversations`：列出活跃对话，附带真实项目名、关联目录、运行状态与当前对话标记，支持按 `project_name` 或关键词过滤。
 - `list_models`：列出 22 个已验证的具体官方模型编号（Gemini Neon / Carbon / Helium / Hydrogen、Claude Opus 5.5 / Sonnet 5.5、Orchestrator）及从历史自动发现的新模型。

@@ -7,6 +7,7 @@ import {
   decryptPayload,
   encodePairingCode,
   encryptPayload,
+  generateVpnRoomCredentials,
   getFirewallCommand,
   getRecommendedVpnGuide,
   isLocalVirtualAdapter,
@@ -79,6 +80,19 @@ test('pairing code encodes, decodes (even with backticks), and rejects invalid p
 
   assert.throws(() => decodePairingCode('not-a-pairing-code'));
   assert.throws(() => decodePairingCode(`${PAIRING_CODE_PREFIX}!!!bad-base64!!!`));
+});
+
+test('generateVpnRoomCredentials creates unambiguous room name and strong 14-char password', () => {
+  const cred = generateVpnRoomCredentials();
+  assert.equal(cred.provider, 'radmin_vpn');
+  assert.match(cred.room_name, /^ag-relay-[a-z2-9]{6}$/);
+  assert.equal(cred.room_password.length, 14);
+  assert.match(cred.room_password, /[A-Z]/);
+  assert.match(cred.room_password, /[a-z]/);
+  assert.match(cred.room_password, /[2-9]/);
+  const suffix = cred.room_name.slice('ag-relay-'.length);
+  assert.equal(/[0O1lI]/.test(suffix), false);
+  assert.equal(/[0O1lI]/.test(cred.room_password), false);
 });
 
 test('OS-specific VPN and firewall guides cover Windows, Linux, and macOS cleanly', () => {

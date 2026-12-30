@@ -39,6 +39,7 @@ import {
   decryptPayload,
   encodePairingCode,
   encryptPayload,
+  generateVpnRoomCredentials,
   getFirewallCommand,
   inspectLocalEnvironment,
   isPrivateOrVpnIp,
@@ -98,7 +99,7 @@ export async function createDispatcherApp(options = {}) {
   const bridgeToken = crypto.randomBytes(32).toString('hex');
 
   function getActiveSecrets() {
-    const secrets = [csrfToken, bridgeToken, netCfg.token, activePairTicket?.secret];
+    const secrets = [csrfToken, bridgeToken, netCfg.token, activePairTicket?.secret, netCfg.vpn_room?.room_password];
     for (const p of Object.values(netCfg.peers || {})) {
       if (p?.token) secrets.push(p.token);
     }
@@ -747,7 +748,8 @@ export async function createDispatcherApp(options = {}) {
   }
 
   function buildPersistableConfig(cfg, overrides = {}) {
-    return {
+    const vpnRoom = overrides.vpn_room !== undefined ? overrides.vpn_room : cfg.vpn_room;
+    const base = {
       enabled: overrides.enabled !== undefined ? Boolean(overrides.enabled) : Boolean(cfg.enabled),
       node_name: normalizeNodeName(overrides.node_name ?? cfg.node_name ?? os.hostname()) || 'node-1',
       listen_host: String(overrides.listen_host !== undefined ? overrides.listen_host : cfg.listen_host || '').trim(),
@@ -769,6 +771,15 @@ export async function createDispatcherApp(options = {}) {
         : [...(cfg.allowed_peers || [])],
       peers: overrides.peers !== undefined ? serializePeersMap(overrides.peers) : serializePeersMap(cfg.peers),
     };
+    if (vpnRoom && vpnRoom.room_name && vpnRoom.room_password) {
+      base.vpn_room = {
+        provider: String(vpnRoom.provider || 'radmin_vpn').trim() || 'radmin_vpn',
+        room_name: String(vpnRoom.room_name).trim(),
+        room_password: String(vpnRoom.room_password).trim(),
+        updated_at: String(vpnRoom.updated_at || new Date().toISOString()),
+      };
+    }
+    return base;
   }
 
   function issuePairTicket() {
@@ -1071,8 +1082,70 @@ export async function createDispatcherApp(options = {}) {
           peer_listening: isListening,
           peer_url: isListening ? `http://${activePeerBindHost}:${actualPeerPort}` : '',
           last_bind_error: lastPeerBindError,
+          vpn_room_saved: Boolean(current.vpn_room?.room_name),
+          vpn_room_name: current.vpn_room?.room_name || '',
         },
         next_step: nextStep,
+      };
+    }
+
+    if (action === 'vpn_room') {
+      const explicitName = String(body.room_name || '').trim();
+      const explicitPass = String(body.room_password || '').trim();
+      const regenerate = Boolean(body.regenerate);
+
+      if ((explicitName && !explicitPass) || (!explicitName && explicitPass)) {
+        throw new Error('incomplete_vpn_room: 手动保存房间信息时必须同时提供 room_name 和 room_password');
+      }
+
+      if (explicitName && explicitPass) {
+        const savedRoom = {
+          provider: String(body.provider || 'radmin_vpn').trim() || 'radmin_vpn',
+          room_name: explicitName,
+          room_password: explicitPass,
+          updated_at: new Date().toISOString(),
+        };
+        const updated = buildPersistableConfig(current, { vpn_room: savedRoom });
+        saveNetworkConfig(updated, networkConfigPath);
+        refreshNetworkConfig();
+        return {
+          action: 'vpn_room',
+          ok: true,
+          created: false,
+          saved: true,
+          vpn_room: savedRoom,
+          config_path: networkConfigPath,
+          note: '已将私人网络房间名和密码保存在本机私有配置文件（仅本机可读），以后添加新电脑随时调用 manage_network(action="vpn_room") 即可找回。',
+        };
+      }
+
+      if (current.vpn_room && !regenerate) {
+        return {
+          action: 'vpn_room',
+          ok: true,
+          created: false,
+          saved: true,
+          vpn_room: current.vpn_room,
+          config_path: networkConfigPath,
+          note: '已读取本机记录的私人网络房间名和密码，可直接用于新电脑加入同一 Radmin VPN 房间。',
+        };
+      }
+
+      const generated = {
+        ...generateVpnRoomCredentials(body.prefix || 'ag-relay'),
+        updated_at: new Date().toISOString(),
+      };
+      const updated = buildPersistableConfig(current, { vpn_room: generated });
+      saveNetworkConfig(updated, networkConfigPath);
+      refreshNetworkConfig();
+      return {
+        action: 'vpn_room',
+        ok: true,
+        created: true,
+        saved: true,
+        vpn_room: generated,
+        config_path: networkConfigPath,
+        note: '已按安全规范生成并记住专属私人网络房间名和 14 位强密码（已去除易混淆字符 0/O/1/l/I）。请在一台电脑 Radmin VPN 点“网络 → 创建网络”填入，其他电脑点“网络 → 加入网络”填同样内容；以后要加第 3/4 台电脑时随时调用本工具即可找回。',
       };
     }
 
@@ -1390,7 +1463,7 @@ export async function createDispatcherApp(options = {}) {
       };
     }
 
-    throw new Error(`unsupported_action: 不支持的操作 "${action}"，可选值：inspect / init / create_pairing_code / pair / remove_peer / disable`);
+    throw new Error(`unsupported_action: 不支持的操作 "${action}"，可选值：inspect / vpn_room / init / create_pairing_code / pair / remove_peer / disable`);
   }
 
   // ---- API Handlers ----

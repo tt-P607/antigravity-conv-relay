@@ -32,15 +32,27 @@ const TOOLS = [
   {
     name: 'manage_network',
     description:
-      'Local-only cross-machine setup & pairing manager (live hot-reload without restarting the plugin). Use "inspect" to detect OS, VPN/LAN interfaces, and exact install links; "init" to auto-bind a private/VPN IP, hot-start the peer listener, and generate a 1-paste bidirectional pairing code; "pair" to consume a pairing code from another computer (auto-initializing this machine and completing reverse pairing in one step); "create_pairing_code", "remove_peer", or "disable".',
+      'Local-only cross-machine setup & pairing manager (live hot-reload without restarting the plugin). Use "inspect" to detect OS, VPN/LAN interfaces, and exact install links; "vpn_room" to auto-generate, persistently remember locally, or recall the standardized Radmin VPN private room name & strong password for adding future machines; "init" to auto-bind a private/VPN IP, hot-start the peer listener, and generate a 1-paste bidirectional pairing code; "pair" to consume a pairing code from another computer (auto-initializing this machine and completing reverse pairing in one step); "create_pairing_code", "remove_peer", or "disable".',
     inputSchema: {
       type: 'object',
       properties: {
         action: {
           type: 'string',
-          enum: ['inspect', 'init', 'create_pairing_code', 'pair', 'remove_peer', 'disable'],
+          enum: ['inspect', 'vpn_room', 'init', 'create_pairing_code', 'pair', 'remove_peer', 'disable'],
           description:
-            'Network management action: "inspect" (detect OS/interfaces/VPN status), "init" (enable/update local peer listener and issue pairing code), "create_pairing_code" (issue fresh 10-minute 1-paste pairing code), "pair" (pair with another computer via pairing_code or manual peer_url/peer_token), "remove_peer", or "disable".',
+            'Network management action: "inspect" (detect OS/interfaces/VPN status), "vpn_room" (get/auto-generate/save standardized local VPN room name & password so future conversations remember it), "init" (enable/update local peer listener and issue pairing code), "create_pairing_code" (issue fresh 10-minute 1-paste pairing code), "pair" (pair with another computer via pairing_code or manual peer_url/peer_token), "remove_peer", or "disable".',
+        },
+        room_name: {
+          type: 'string',
+          description: 'For action="vpn_room": optional existing VPN room name to save locally alongside room_password.',
+        },
+        room_password: {
+          type: 'string',
+          description: 'For action="vpn_room": optional existing VPN room password to save locally alongside room_name.',
+        },
+        regenerate: {
+          type: 'boolean',
+          description: 'For action="vpn_room": set true to generate a brand-new room name and strong password replacing the saved one.',
         },
         node_name: {
           type: 'string',

@@ -475,6 +475,47 @@ export function verifyBearerToken(authHeader, expectedToken) {
   return a.length === b.length && crypto.timingSafeEqual(a, b);
 }
 
+const ROOM_NAME_ALPHABET = 'abcdefghjkmnpqrstuvwxyz23456789';
+const PASSWORD_UPPER = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
+const PASSWORD_LOWER = 'abcdefghjkmnpqrstuvwxyz';
+const PASSWORD_DIGITS = '23456789';
+const PASSWORD_ALL = PASSWORD_UPPER + PASSWORD_LOWER + PASSWORD_DIGITS;
+
+function randomChars(alphabet, length) {
+  const bytes = crypto.randomBytes(length);
+  let out = '';
+  for (let i = 0; i < length; i++) {
+    out += alphabet[bytes[i] % alphabet.length];
+  }
+  return out;
+}
+
+/**
+ * Generate a globally unique, easy-to-type Radmin VPN room name and strong password
+ * (excludes visually ambiguous chars 0/O/1/l/I).
+ */
+export function generateVpnRoomCredentials(prefix = 'ag-relay') {
+  const safePrefix = normalizeNodeName(prefix) || 'ag-relay';
+  const roomName = `${safePrefix}-${randomChars(ROOM_NAME_ALPHABET, 6)}`;
+
+  // Guarantee at least 2 upper, 2 lower, 2 digits in a 14-char shuffled password
+  const chars = [
+    ...randomChars(PASSWORD_UPPER, 2),
+    ...randomChars(PASSWORD_LOWER, 2),
+    ...randomChars(PASSWORD_DIGITS, 2),
+    ...randomChars(PASSWORD_ALL, 8),
+  ];
+  for (let i = chars.length - 1; i > 0; i--) {
+    const j = crypto.randomInt(0, i + 1);
+    [chars[i], chars[j]] = [chars[j], chars[i]];
+  }
+  return {
+    provider: 'radmin_vpn',
+    room_name: roomName,
+    room_password: chars.join(''),
+  };
+}
+
 // ---- Network Configuration Loader & Validator ----
 export function loadNetworkConfig(configPath = resolveNetworkConfigPath()) {
   const raw = readJsonSafeSync(configPath);
@@ -490,6 +531,7 @@ export function loadNetworkConfig(configPath = resolveNetworkConfigPath()) {
       allow_public_bind: false,
       allow_remote_write: true,
       allowed_peers: [],
+      vpn_room: null,
       peers: {},
     };
   }
@@ -508,6 +550,20 @@ export function loadNetworkConfig(configPath = resolveNetworkConfigPath()) {
   const allowedPeers = Array.isArray(raw.allowed_peers)
     ? raw.allowed_peers.map(normalizeNodeName).filter(Boolean)
     : [];
+
+  let vpnRoom = null;
+  if (raw.vpn_room && typeof raw.vpn_room === 'object') {
+    const rname = String(raw.vpn_room.room_name || '').trim();
+    const rpass = String(raw.vpn_room.room_password || '').trim();
+    if (rname && rpass) {
+      vpnRoom = {
+        provider: String(raw.vpn_room.provider || 'radmin_vpn').trim() || 'radmin_vpn',
+        room_name: rname,
+        room_password: rpass,
+        updated_at: String(raw.vpn_room.updated_at || '').trim(),
+      };
+    }
+  }
 
   const peers = {};
   if (raw.peers && typeof raw.peers === 'object') {
@@ -539,6 +595,7 @@ export function loadNetworkConfig(configPath = resolveNetworkConfigPath()) {
     allow_public_bind: allowPublicBind,
     allow_remote_write: allowRemoteWrite,
     allowed_peers: allowedPeers,
+    vpn_room: vpnRoom,
     peers,
   };
 }

@@ -41,7 +41,8 @@
 > 1. 克隆仓库 `https://github.com/tt-P607/antigravity-conv-relay.git` 到本地目录，执行 `node scripts/install.mjs` 安装全局插件；  
 > 2. 告诉我到 Antigravity 左侧 Plugins > Installed 启用 **Conversation Relay**，我启用后回复你继续；  
 > 3. 启用后先调用 `manage_network(action="inspect")` 体检本机系统和网络：  
->    - 如果我还没装虚拟局域网且两台电脑不在同一路由器下，Windows 优先帮我用 `winget install --id Famatech.RadminVPN --exact --accept-package-agreements --accept-source-agreements` 安装 Radmin VPN（跨系统或 Linux 用 Tailscale 一键脚本），并用大白话一步步指引我完成需要人工点击的操作（如系统授权框、加入网络/登录账号）；  
+>    - 如果我还没装虚拟局域网且两台电脑不在同一路由器下，Windows 优先帮我用 `winget install --id Famatech.RadminVPN --exact --accept-package-agreements --accept-source-agreements` 安装 Radmin VPN（跨系统、Linux 或无桌面远端用 Tailscale 一键脚本）；  
+>    - 若使用 Radmin VPN，由你直接调用 `manage_network(action="vpn_room")` 为我生成并持久化记住规范的专属房间名和 14 位强密码（或把我提供的房间名和密码保存下来，以后加新电脑随时找回），然后用大白话教我直接照着填入 Radmin VPN 的「创建网络 / 加入网络」，确认对方亮绿灯后再继续；  
 >    - 网络通了以后，由你调用 `manage_network(action="init")` 生成配对码，或者直接用我给你的配对码调用 `manage_network(action="pair")` 完成双向配对；  
 >    - 如果探测超时被防火墙挡住，直接帮我弹出或给出对应系统的单行防火墙放行命令，放行后调用 `list_nodes` 验证双方均 `ONLINE`。”**
 
@@ -123,7 +124,7 @@ node scripts/setup-network.mjs status
 | 工具名 | 作用 |
 | :--- | :--- |
 | `list_nodes` | 列出本机与已配对远端电脑的实时在线状态和延迟 |
-| `manage_network` | 本机专用跨机配网与配对管理（体检环境、热启动监听、生成一次性双向配对码、一键配对、移除节点、停用监听） |
+| `manage_network` | 本机专用跨机配网与配对管理（体检环境、生成并持久化记住专属 VPN 房间名/强密码、热启动监听、生成一次性双向配对码、一键配对、移除节点、停用监听） |
 | `list_projects` | 列出全部真实 Antigravity 工作区项目及关联文件夹 |
 | `list_conversations` | 列出活跃对话（支持 `project_name`、`query` 过滤与当前对话标记） |
 | `list_models` | 查看 22 个已验证具体官方模型及历史自动发现模型 |

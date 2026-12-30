@@ -305,7 +305,26 @@ test('manage_network supports live hot-start, 1-paste bidirectional auto-pairing
     const inspected = await localPost(appA, '/api/network/manage', { action: 'inspect' });
     assert.equal(inspected.status, 200);
     assert.equal(inspected.data.network_config.peer_listening, false);
+    assert.equal(inspected.data.network_config.vpn_room_saved, false);
     assert.ok(inspected.data.environment.recommended_vpn_guide.primary.name);
+
+    // 1b. vpn_room auto-generates & persists locally, recalls identically, and survives init/disable
+    const room1 = await localPost(appA, '/api/network/manage', { action: 'vpn_room' });
+    assert.equal(room1.status, 200);
+    assert.equal(room1.data.created, true);
+    assert.match(room1.data.vpn_room.room_name, /^ag-relay-/);
+    assert.equal(room1.data.vpn_room.room_password.length, 14);
+
+    const room2 = await localPost(appA, '/api/network/manage', { action: 'vpn_room' });
+    assert.equal(room2.status, 200);
+    assert.equal(room2.data.created, false);
+    assert.deepEqual(room2.data.vpn_room.room_name, room1.data.vpn_room.room_name);
+    assert.deepEqual(room2.data.vpn_room.room_password, room1.data.vpn_room.room_password);
+
+    const inspectedWithRoom = await localPost(appA, '/api/network/manage', { action: 'inspect' });
+    assert.equal(inspectedWithRoom.data.network_config.vpn_room_saved, true);
+    assert.equal(inspectedWithRoom.data.network_config.vpn_room_name, room1.data.vpn_room.room_name);
+    assert.equal(JSON.stringify(inspectedWithRoom.data).includes(room1.data.vpn_room.room_password), false);
 
     // 2. init on Node A hot-starts peer listener live & issues a 1-paste pairing code
     const initA = await localPost(appA, '/api/network/manage', {
@@ -388,12 +407,17 @@ test('manage_network supports live hot-start, 1-paste bidirectional auto-pairing
     });
     assert.equal(remoteManageRes.status, 403);
 
-    // 7. Local disable hot-stops peer listener live while preserving peers
+    // 7. Local disable hot-stops peer listener live while preserving peers and saved vpn_room
     const disabled = await localPost(appA, '/api/network/manage', { action: 'disable' });
     assert.equal(disabled.status, 200);
     assert.equal(disabled.data.peer_listening, false);
     assert.deepEqual(disabled.data.preserved_peers, ['notebook']);
     assert.equal(appA.peerUrl, '');
+
+    const roomAfterDisable = await localPost(appA, '/api/network/manage', { action: 'vpn_room' });
+    assert.equal(roomAfterDisable.data.created, false);
+    assert.equal(roomAfterDisable.data.vpn_room.room_name, room1.data.vpn_room.room_name);
+    assert.equal(roomAfterDisable.data.vpn_room.room_password, room1.data.vpn_room.room_password);
   } finally {
     await appA.close();
     await appB.close();

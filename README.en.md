@@ -38,7 +38,7 @@ Paste this prompt into Antigravity chat:
 > **"Install and set up the `antigravity-conv-relay` plugin for me:  
 > 1. Clone `https://github.com/tt-P607/antigravity-conv-relay.git` and run `node scripts/install.mjs`;  
 > 2. Tell me to enable **Conversation Relay** under Plugins > Installed and wait for my confirmation;  
-> 3. Once enabled, call `manage_network(action="inspect")` to detect my OS and VPN/LAN status. If I need a virtual LAN, install the OS-recommended VPN via CLI (Radmin VPN on Windows via `winget`, or Tailscale on Linux/macOS/cross-OS) and guide me step-by-step only through the steps that require manual clicks;  
+> 3. Once enabled, call `manage_network(action="inspect")` to detect my OS and VPN/LAN status. If I need a virtual LAN, install the OS-recommended VPN via CLI (Radmin VPN on Windows via `winget`, or Tailscale on Linux/macOS/cross-OS/headless). For Radmin VPN, call `manage_network(action="vpn_room")` to auto-generate and persistently remember a standardized room name & 14-char strong password locally, then give me the exact 2 lines to fill into Create/Join Network;  
 > 4. Run `manage_network(action="init")` to generate a pairing code (or `manage_network(action="pair")` with the pairing code I provide), handle any firewall rule if needed, and verify with `list_nodes` that both machines are `ONLINE`."**
 
 ### Option B (Manual CLI)
