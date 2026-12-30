@@ -1,0 +1,16 @@
+{
+  "enabled": true,
+  "node_name": "desktop-main",
+  "listen_host": "26.0.0.10",
+  "listen_port": 19420,
+  "token": "replace-with-64-char-random-hex-generated-by-setup-network",
+  "allow_remote_write": true,
+  "allowed_peers": [],
+  "peers": {
+    "laptop-work": {
+      "url": "http://26.0.0.11:19420",
+      "token": "replace-with-laptop-work-token",
+      "description": "Secondary workstation connected over Radmin VPN / Tailscale / LAN"
+    }
+  }
+}

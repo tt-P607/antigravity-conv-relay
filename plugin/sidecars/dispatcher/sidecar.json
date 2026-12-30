@@ -1,0 +1,7 @@
+{
+  "command": "node",
+  "args": ["main.mjs"],
+  "restart_policy": "always",
+  "display_name": "Conversation Relay Dispatcher",
+  "description": "Background message relay for local and peered cross-workspace conversation collaboration in Antigravity App."
+}

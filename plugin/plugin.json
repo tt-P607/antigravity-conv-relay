@@ -1,0 +1,12 @@
+{
+  "name": "conv-relay",
+  "displayName": "Conversation Relay",
+  "version": "1.0.0",
+  "description": "Cross-conversation, cross-workspace, and multi-machine messaging relay for Antigravity App: list projects and conversations, read replies, send messages with wakeup, wait for completion, choose concrete models, and create conversations across local or peered machines.",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "列出当前全部工作区项目、在线节点与活跃对话",
+    "向指定对话发送消息并等待其返回结果",
+    "在指定工作区项目中新建对话并执行任务"
+  ]
+}

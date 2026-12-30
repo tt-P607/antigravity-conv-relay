@@ -1,0 +1,25 @@
+{
+  "name": "antigravity-conv-relay",
+  "version": "1.0.0",
+  "description": "Cross-conversation, cross-workspace, and multi-machine direct peer messaging plugin for Google Antigravity App.",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "test": "node --test tests/*.test.mjs",
+    "install:plugin": "node scripts/install.mjs",
+    "network:init": "node scripts/setup-network.mjs init",
+    "network:status": "node scripts/setup-network.mjs status"
+  },
+  "keywords": [
+    "antigravity",
+    "antigravity-plugin",
+    "mcp",
+    "sidecar",
+    "multi-agent",
+    "cross-workspace",
+    "cross-machine"
+  ]
+}

@@ -1,0 +1,16 @@
+{
+  "conv-relay-sender-context": {
+    "PreToolUse": [
+      {
+        "matcher": "call_mcp_tool|send_message|list_conversations|create_conversation",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ./scripts/inject-caller.mjs",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  }
+}
