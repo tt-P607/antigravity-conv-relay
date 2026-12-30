@@ -45,13 +45,18 @@ description: >-
 ### 第 2 步：若未打通虚拟局域网（且不在同一 Wi-Fi/路由器下），按系统引导安装首选 VPN
 能用终端自动安装的先征得用户同意后直接代装，**绝不让用户自己到处找链接**：
 
-- **Windows ↔ Windows 首选：Radmin VPN（免费、免注册账号、最轻量）**
+- **Windows ↔ Windows 首选：Radmin VPN（免费、免注册账号、系统服务开机自启自动重连）**
   - 官方下载页：`https://www.radmin-vpn.com/`
   - AI 可直接代跑安装命令（会弹一次系统 UAC 确认框）：
     `winget install --id Famatech.RadminVPN --exact --accept-package-agreements --accept-source-agreements`
-  - 仅需用户手动完成 1 步：打开 Radmin VPN → 点顶部「网络」→ 第一台电脑点「创建网络」设个网络名和密码 → 另一台电脑点「网络 → 加入网络」输入同一网络名和密码，两台都出现绿色在线与 `26.x.x.x` 地址后告诉 AI 继续。
+  - **房间命名、密码与同房间规范（务必明确告知用户）**：
+    - Radmin VPN 的私人网络名全局唯一且必须让**两台电脑加入同一个房间**（即使之前装过 Radmin 并在线，处于不同房间也无法互通）；
+    - 引导用户按规范建新私人网络：网络名用 `ag-relay-<随机6位字母数字>`（如 `ag-relay-k7m9x2`，避免 `test`/`home` 等易猜名字），密码用 **12 位以上大小写字母 + 数字组合**（AI 可现场随机生成一段仅给用户自己填写，不落盘）；
+    - 仅需用户手动完成 1 步：任意一台电脑点顶部「网络 → 创建网络」填好房间名和密码 → 另一台电脑点「网络 → 加入网络」输入同一房间名和密码，看到对方电脑在房间列表里**亮绿灯**后告诉 AI 继续；
+    - **纯远程无桌面兜底**：若另一台电脑碰不到桌面界面无法点 Radmin 窗口，直接建议改用 **Tailscale**（两端均可命令行安装并通过浏览器点一次登录链接打通）。
+  - **开机自启与双重安全**：Radmin VPN（Windows 服务 `RvControlSvc`）与 Tailscale 均为系统服务开机自启自动重连；插件启动时自动恢复监听（若 VPN 网卡启动略晚会在后台自动检测并自愈绑定）。即使同房间/同局域网内有其他设备，插件自身仍强制 64 位 Bearer Token + AES-256-GCM 端到端加密与 10 分钟一次性配对票据；若配对码意外泄露，可随时调用 `manage_network(action="init", rotate_token=true)` 立即作废旧密钥。
 
-- **Linux 首选 / 跨系统（Win ↔ Linux / macOS）首选：Tailscale（个人免费；Radmin VPN 仅支持 Windows）**
+- **Linux 首选 / 跨系统（Win ↔ Linux / macOS）首选：Tailscale（个人免费、开机自启；Radmin VPN 仅支持 Windows）**
   - Linux 官方页：`https://tailscale.com/download/linux`
     一键安装：`curl -fsSL https://tailscale.com/install.sh | sh && sudo tailscale up`
   - Windows 官方页：`https://tailscale.com/download/windows`

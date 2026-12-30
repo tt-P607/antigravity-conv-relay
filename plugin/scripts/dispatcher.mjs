@@ -2187,9 +2187,30 @@ export async function createDispatcherApp(options = {}) {
 
   log(`dispatcher listening on http://127.0.0.1:${localPort} (node=${netCfg.node_name}, max_hops=${MAX_HOPS})`);
 
+  function isHostPresentLocally(host) {
+    if (!host) return false;
+    if (host === '127.0.0.1' || host === '::1') return true;
+    const ifaces = os.networkInterfaces();
+    for (const addrs of Object.values(ifaces)) {
+      for (const addr of addrs || []) {
+        if (addr.address === host) return true;
+      }
+    }
+    return false;
+  }
+
   drainQueue().catch((err) => logErr('startup drainQueue:', err?.message || err));
+  let lastPeerHealAt = 0;
   const sweepTimer = setInterval(() => {
     drainQueue().catch((err) => logErr('periodic drainQueue:', err?.message || err));
+    const now = Date.now();
+    if (!peerServer && now - lastPeerHealAt >= 15000) {
+      lastPeerHealAt = now;
+      const cfg = refreshNetworkConfig();
+      if (cfg.enabled && cfg.listen_host && isHostPresentLocally(cfg.listen_host)) {
+        syncPeerListener().catch((err) => logErr('peer self-heal:', err?.message || err));
+      }
+    }
   }, 5000);
   sweepTimer.unref();
 

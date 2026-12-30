@@ -72,11 +72,11 @@ node scripts/install.mjs
 
 | 使用场景 | 首选方案 | 官方下载 / 一键安装 | 仅需人工操作的步骤 |
 | :--- | :--- | :--- | :--- |
-| **Windows ↔ Windows** | **Radmin VPN**（免费、免注册、最轻量） | 官网：[radmin-vpn.com](https://www.radmin-vpn.com/)<br>`winget install --id Famatech.RadminVPN --exact` | 打开软件 → 顶部「网络」→ 电脑 A 点「创建网络」设名称和密码 → 电脑 B 点「加入网络」输入同一名称和密码 |
-| **Linux / 跨系统（Win ↔ Linux / macOS）** | **Tailscale**（个人免费；Radmin VPN 仅支持 Windows） | Linux：[tailscale.com/download/linux](https://tailscale.com/download/linux)<br>`curl -fsSL https://tailscale.com/install.sh \| sh && sudo tailscale up`<br>Windows：[tailscale.com/download/windows](https://tailscale.com/download/windows)<br>`winget install --id Tailscale.Tailscale --exact`<br>macOS：[tailscale.com/download/macos](https://tailscale.com/download/macos) 或 `brew install --cask tailscale` | 两台电脑分别在浏览器里登录同一个账号（Google / GitHub / Microsoft）即可自动连通 |
+| **Windows ↔ Windows** | **Radmin VPN**（免费、免注册、系统服务开机自启） | 官网：[radmin-vpn.com](https://www.radmin-vpn.com/)<br>`winget install --id Famatech.RadminVPN --exact` | 两台电脑必须进**同一个私人网络房间**（房间名建议 `ag-relay-<随机6位>`，密码 12 位以上字母+数字）：电脑 A 点「网络 → 创建网络」，电脑 B 点「网络 → 加入网络」输入同一房间名和密码，看到对方亮绿灯即通；若远端无桌面可操作，请改用 Tailscale |
+| **Linux / 跨系统 / 无桌面远端** | **Tailscale**（个人免费、系统服务开机自启；Radmin VPN 仅支持 Windows） | Linux：[tailscale.com/download/linux](https://tailscale.com/download/linux)<br>`curl -fsSL https://tailscale.com/install.sh \| sh && sudo tailscale up`<br>Windows：[tailscale.com/download/windows](https://tailscale.com/download/windows)<br>`winget install --id Tailscale.Tailscale --exact`<br>macOS：[tailscale.com/download/macos](https://tailscale.com/download/macos) 或 `brew install --cask tailscale` | 两台电脑分别在浏览器里登录同一个账号（Google / GitHub / Microsoft）即可自动连通 |
 | **同一 Wi-Fi / 路由器** | **直接局域网（免安装）** | 无需安装任何软件 | 无，直接使用局域网 `192.168.x.x` / `10.x.x.x` IP |
 
-> 提示：你也可以直接对 Antigravity 对话里的 AI 说 *“帮我配置跨电脑互联”*，AI 会自动调用 `manage_network(action="inspect")` 检测本机系统和 VPN 状态，缺什么就自动帮装或给出精确一步指引。
+> **开机自启与双重安全**：Radmin VPN（`RvControlSvc` 服务）与 Tailscale 均开机自启并在后台自动重连，插件也会在 VPN 网卡就绪后自动恢复监听，**配对一次后重启免再配置**。安全上采用双层隔离：第一层是虚拟局域网房间密码 / 账号隔离，第二层是插件自带的 64 位随机 Bearer Token + AES-256-GCM 端到端加密 + 10 分钟一次性不可重放配对票据；若配对码误泄露，调用 `manage_network(action="init", rotate_token=true)` 即可一键作废旧密钥。
 
 ### 第 2 步：在对话里一步双向配对（无需手敲命令行，无需重启插件）
 

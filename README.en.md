@@ -57,13 +57,15 @@ Open Antigravity App → **Plugins > Installed** → ensure **Conversation Relay
 
 ### 1. Connect Both Machines to a Shared LAN or Virtual LAN
 
-- **Windows ↔ Windows (Recommended)**: [**Radmin VPN**](https://www.radmin-vpn.com/) (free, no account needed; `winget install --id Famatech.RadminVPN --exact`) → open app → **Network → Create network** on Machine A → **Join network** on Machine B.
-- **Linux / macOS / Cross-OS (Recommended)**: [**Tailscale**](https://tailscale.com/download) (free personal plan; Radmin VPN is Windows-only):
+- **Windows ↔ Windows (Recommended)**: [**Radmin VPN**](https://www.radmin-vpn.com/) (free, no account needed, auto-starts on boot via `RvControlSvc`; `winget install --id Famatech.RadminVPN --exact`) → both machines must join the **same private network room** (recommended room name `ag-relay-<6-random-chars>` with a 12+ char alphanumeric password; use Tailscale instead if the remote machine is headless/unreachable via GUI).
+- **Linux / macOS / Cross-OS / Headless (Recommended)**: [**Tailscale**](https://tailscale.com/download) (free personal plan, auto-starts on boot; Radmin VPN is Windows-only):
   - Linux: `curl -fsSL https://tailscale.com/install.sh | sh && sudo tailscale up`
   - Windows: `winget install --id Tailscale.Tailscale --exact`
   - macOS: `brew install --cask tailscale` or Mac App Store
   - Sign in with the same account on both machines.
 - **Same Wi-Fi / Router**: No VPN required; use your LAN IP (`192.168.x.x` / `10.x.x.x`) directly.
+
+> **Auto-Start & Defense-in-Depth**: Both Radmin VPN and Tailscale auto-reconnect on boot as system services, and the plugin automatically self-heals its peer listener once the VPN adapter comes online. Even inside a shared LAN/VPN, every peer call requires a 64-hex Bearer token + AES-256-GCM encryption + single-use 10-minute pairing tickets (`manage_network(action="init", rotate_token=true)` rotates keys instantly).
 
 ### 2. One-Paste Bidirectional Pairing Inside Antigravity Chat
 
