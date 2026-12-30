@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
+import http from 'node:http';
 import test from 'node:test';
 import {
+  ENCRYPTED_HEADER,
   PAIRING_CODE_PREFIX,
+  RETRYABLE_READ_ROUTES,
+  callRemotePeer,
   classifyNetworkAddress,
   decodePairingCode,
   decryptPayload,
@@ -14,6 +18,7 @@ import {
   isPrivateOrVpnIp,
   normalizeNodeName,
   parseTargetReference,
+  probeRemotePeer,
   selectBestLocalCandidate,
   validatePeerBindConfig,
   verifyBearerToken,
@@ -171,4 +176,105 @@ test('validatePeerBindConfig blocks public bind by default and short tokens', ()
   assert.equal(ok.shouldListen, true);
   assert.equal(verifyBearerToken('Bearer ' + 'x'.repeat(32), 'x'.repeat(32)), true);
   assert.equal(verifyBearerToken('Bearer wrong', 'x'.repeat(32)), false);
+});
+
+test('probeRemotePeer retries transient timeout/503 and fast-fails on 401 auth errors', async () => {
+  const token = 'd4'.repeat(32);
+  let healthHits = 0;
+  let mode = 'timeout-once';
+
+  const srv = http.createServer((req, res) => {
+    healthHits++;
+    if (mode === 'timeout-once' && healthHits === 1) {
+      // Hold open longer than test timeoutMs to simulate initial VPN tunnel stall
+      setTimeout(() => {
+        if (!res.writableEnded) {
+          res.writeHead(200);
+          res.end('{}');
+        }
+      }, 400);
+      return;
+    }
+    if (mode === 'unauth') {
+      res.writeHead(401, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'unauthorized' }));
+      return;
+    }
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ ok: true, node_name: 'flaky-peer', platform: 'win32', allow_remote_write: true }));
+  });
+
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  const port = srv.address().port;
+  const peer = { name: 'flaky-peer', transport: 'direct', url: `http://127.0.0.1:${port}`, token };
+
+  try {
+    const recovered = await probeRemotePeer(peer, 'tester', { timeoutMs: 120, retries: 2, retryDelayMs: 20 });
+    assert.equal(recovered.online, true);
+    assert.equal(recovered.attempts, 2);
+    assert.equal(recovered.remote_node_name, 'flaky-peer');
+
+    // Deterministic 401 must NOT retry
+    mode = 'unauth';
+    healthHits = 0;
+    const denied = await probeRemotePeer(peer, 'tester', { timeoutMs: 500, retries: 2, retryDelayMs: 20 });
+    assert.equal(denied.online, false);
+    assert.equal(denied.attempts, 1);
+    assert.equal(healthHits, 1);
+  } finally {
+    await new Promise((r) => srv.close(() => r()));
+  }
+});
+
+test('callRemotePeer retries strictly read-only routes on transient failure but never blind-retries write routes', async () => {
+  const token = 'e5'.repeat(32);
+  let readHits = 0;
+  let writeHits = 0;
+
+  assert.equal(RETRYABLE_READ_ROUTES.has('/api/projects/list'), true);
+  assert.equal(RETRYABLE_READ_ROUTES.has('/api/messages/send'), false);
+  assert.equal(RETRYABLE_READ_ROUTES.has('/api/conversations/create'), false);
+
+  const srv = http.createServer((req, res) => {
+    if (req.url === '/api/projects/list') {
+      readHits++;
+      if (readHits === 1) {
+        res.writeHead(503, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'transient_unavailable' }));
+        return;
+      }
+      const enc = encryptPayload({ projects: [{ project_name: 'Demo' }] }, token);
+      res.writeHead(200, { 'Content-Type': 'application/json', [ENCRYPTED_HEADER]: '1' });
+      res.end(enc);
+      return;
+    }
+    if (req.url === '/api/messages/send') {
+      writeHits++;
+      res.writeHead(503, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'transient_unavailable' }));
+      return;
+    }
+    res.writeHead(404);
+    res.end('{}');
+  });
+
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  const port = srv.address().port;
+  const peer = { name: 'retry-peer', transport: 'direct', url: `http://127.0.0.1:${port}`, token, timeout_ms: 2000 };
+
+  try {
+    // Read-only route succeeds automatically on 2nd attempt
+    const readRes = await callRemotePeer(peer, '/api/projects/list', {}, { callerNode: 'tester', retryDelayMs: 20 });
+    assert.equal(readHits, 2);
+    assert.equal(readRes.projects[0].project_name, 'Demo');
+
+    // Write route MUST fail after single attempt without blind retry
+    await assert.rejects(
+      () => callRemotePeer(peer, '/api/messages/send', { message: 'hi' }, { callerNode: 'tester', retryDelayMs: 20 }),
+      /transient_unavailable/,
+    );
+    assert.equal(writeHits, 1);
+  } finally {
+    await new Promise((r) => srv.close(() => r()));
+  }
 });

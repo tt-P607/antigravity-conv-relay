@@ -39,7 +39,8 @@ Conversation Relay - Multi-Machine Direct Peer Setup (LAN / Radmin VPN / Tailsca
 
 Commands:
   init       Initialize this machine's peer listener & generate a pairing code + CLI command
-             Options: --name <node> --host <private_or_vpn_ip> --port <19420> --readonly --rotate-token
+             Options: [--name <node>] [--host <private_or_vpn_ip>] [--port <19420>] [--readonly] [--rotate-token]
+                      (--name defaults to normalized OS hostname when omitted)
 
   add-peer   Register a remote peer machine (via pairing code or manual URL/token)
              Options: --code <conv-relay-pair:v1:...> [--name <override_name>]

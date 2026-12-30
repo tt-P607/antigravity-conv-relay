@@ -67,18 +67,20 @@ description: >-
 - **同一局域网（同一路由器 / Wi-Fi）**：无需装任何 VPN，直接用检测到的 `192.168.x.x` / `10.x.x.x` 网卡即可。
 
 ### 第 3 步：电脑 A 一键启动监听并生成配对码
-- 在电脑 A 上调用 `manage_network(action="init")`（可按用户习惯传 `node_name`，如 `"desktop"`）。
+- 在电脑 A 上调用 `manage_network(action="init")`（**`node_name` 留空时默认自动取规范化后的本机系统设备名 `os.hostname()`**，如 Windows 设备名称转小写；仅在需要自定义别名或改名时再显式传入 `node_name`，改名时不传 `rotate_token` 即保留原有密钥与对端）。
 - 工具会自动选好最优私网/VPN 网卡、热启动监听（无需开关插件），并返回 1 段 10 分钟内有效的一次性双向配对码 `conv-relay-pair:v1:...`。
 - 明确提醒用户：这段配对码包含本机密钥，请**直接复制发给自己另一台电脑的 Antigravity 对话**（不要发到公开群聊）。
 
 ### 第 4 步：电脑 B 一次粘贴，自动完成双向配对与连通性检测
 - 用户在电脑 B 对话中粘贴配对码并说“帮我配对”。
-- 电脑 B 的 AI 直接调用 `manage_network(action="pair", pairing_code="conv-relay-pair:v1:...")`。
-- 工具会自动完成全部动作：匹配同网段网卡（如收到 `26.x.x.x` 自动选本机 Radmin VPN 网卡）→ 热启动本机监听 → 保存并探测电脑 A → 用一次性票据自动把电脑 B 反向注册回电脑 A 并双向测通。
+- 电脑 B 的 AI 直接调用 `manage_network(action="pair", pairing_code="conv-relay-pair:v1:...")`（本机 `node_name` 同样默认留空自动采用系统设备名）。
+- 工具会自动完成全部动作：匹配同网段网卡（如收到 `26.x.x.x` 自动选本机 Radmin VPN 网卡）→ 热启动本机监听 → 保存并探测电脑 A（首次建连内置最多 3 次短退避重试，兼容 Radmin VPN 初始握手）→ 用一次性票据自动把电脑 B 反向注册回电脑 A 并双向测通。
 - 若返回 `bidirectional_completed: true`，直接告知用户“双向已全部打通”，并可顺手调用 `list_nodes` 展示两台电脑的在线延迟。
 
-### 第 5 步：若探测超时（防火墙拦截）的精准排障
-- 若 `pair` 返回 `firewall_hints`，直接按 `side`（`remote` 还是 `local`）明确告诉用户是哪台电脑的防火墙挡住了入站端口，并给出该电脑对应系统的单行放行命令：
+### 第 5 步：若探测超时（初始握手 / 防火墙拦截）的精准排障
+- **容错与重试说明**：连通性探测（`list_nodes` / `pair`）与严格只读请求（列项目/对话/读回复/查模型/查投递状态）遇到 VPN 首次建连或网络瞬时抖动会自动短退避重试；写操作（`send_message` / `create_conversation`）默认不盲目重试以防重复投递；如链路延迟偏高，可在 `network.json` 对端条目中调大 `timeout_ms`（默认 `30000`）。
+- 若 `pair` 重试后仍返回 `firewall_hints`，先确认两台电脑在 Radmin VPN 同一房间且彼此亮绿灯（刚加入房间可稍等几秒再测），再按 `side`（`remote` 还是 `local`）明确告诉用户是哪台电脑的防火墙挡住了入站端口，并给出该电脑对应系统的单行放行命令：
   - Windows：用 `firewall.elevated_launcher`（只需用户点一次 UAC“是”）或在管理员 PowerShell 运行 `firewall.command`；
   - Linux：运行 `sudo ufw allow 19420/tcp`（或 `firewalld` 命令）。
 - 放行后直接调用 `list_nodes` 复测确认 `ONLINE`；若一次性票据已过期或未自动反向注册，把返回的 `self_pairing_code` 粘贴回电脑 A 再执行一次 `manage_network(action="pair")` 即可。
+- 若后续通过 `git pull && node scripts/install.mjs` 更新了插件代码，提醒用户在 **Plugins > Installed** 关闭再重新开启一次 **Conversation Relay** 使新代码生效（日常改配网则实时热重载，无需重开插件）。

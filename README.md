@@ -14,7 +14,8 @@
 - **AI 托管式跨电脑直连（一次复制、双向打通、实时热生效）**：
   - 单机默认零配置、零网络端口暴露；
   - 跨电脑采用**通用直连模式（Direct Peer）**：支持任意局域网或虚拟局域网（**Radmin VPN**、**Tailscale**、**ZeroTier**、**WireGuard** 或同一局域网 Wi-Fi/网线），不依赖第三方中转服务器；
-  - 内置 `manage_network` 本机配网工具：AI 自动探测系统与网卡（自动避开 WSL / Docker / 代理 TUN 等本地虚拟网卡）、实时热启停监听（无需开关插件），支持 **10 分钟一次性双向配对码**——在电脑 B 粘贴一次即可自动完成双向注册与连通性检测。
+  - 内置 `manage_network` 本机配网工具：AI 自动探测系统与网卡（自动避开 WSL / Docker / 代理 TUN 等本地虚拟网卡）、生成并本地持久化记住规范的专属 VPN 房间名与 14 位强密码、实时热启停监听（配置变更无需开关插件），支持 **10 分钟一次性双向配对码**——在电脑 B 粘贴一次即可自动完成双向注册与连通性检测，并自带**开机网卡延迟自愈**。
+  - **稳健重试策略**：节点健康探测（`list_nodes` / `pair`）与严格只读幂等请求遇 VPN 首次握手或瞬时网络抖动会自动短退避重试；写操作（`send_message` / `create_conversation`）默认不盲目重试，防止重复发消息或重复建对话；支持按对端节点配置 `timeout_ms`（默认 `30000` ms）。
 - **统一规范的消息格式**：
   - 所有跨对话消息以单行标头开头：`[跨对话 AI 消息 | 来源: <项目> / <对话>]`（跨机自动带上电脑名），人与目标 AI 一眼识别来源，完整保留在聊天历史气泡中。
   - 默认采用 **读/等结果模式**（`read_conversation` + `wait_conversation`），需要长任务异步回调时才在同一行追加 `| Reply-To: ...`。
@@ -82,24 +83,25 @@ node scripts/install.mjs
 ### 第 2 步：在对话里一步双向配对（无需手敲命令行，无需重启插件）
 
 1. **在电脑 A 的 Antigravity 对话里说**：
-   > *“帮我开启跨电脑互联，节点名叫 desktop。”*
-   - AI 会调用 `manage_network(action="init", node_name="desktop")`，自动选好 VPN/局域网网卡、热启动监听，并给你一段 `conv-relay-pair:v1:...` 配对码（10 分钟内有效，仅粘贴给自己另一台电脑）。
+   > *“帮我开启跨电脑互联并生成配对码。”*
+   - AI 会调用 `manage_network(action="init")`（**`node_name` 留空时默认自动取规范化后的系统设备名 `os.hostname()`**，例如 Windows 设备名称转小写；也可随时显式传入自定义名称改名而不更换密钥），自动选好 VPN/局域网网卡、热启动监听，并给你一段 `conv-relay-pair:v1:...` 配对码（10 分钟内有效，仅粘贴给自己另一台电脑）。
 
 2. **在电脑 B 的 Antigravity 对话里粘贴这段配对码并说**：
    > *“帮我配对 `conv-relay-pair:v1:...`”*
-   - 电脑 B 的 AI 会调用 `manage_network(action="pair", pairing_code=...)`，**自动匹配同网段网卡、热启动本机监听、保存电脑 A 并通过一次性票据自动反向注册回电脑 A**，一步完成双向互通与延迟检测！
+   - 电脑 B 的 AI 会调用 `manage_network(action="pair", pairing_code=...)`，**自动匹配同网段网卡、热启动本机监听、保存电脑 A 并通过一次性票据自动反向注册回电脑 A**，一步完成双向互通与延迟检测（首次配对内置多次短退避重试，兼容 Radmin VPN 初始建立隧道的几秒延迟）。
 
-3. **仅当检测到防火墙拦截入站时**：
-   - 工具会明确提示是哪台电脑的端口被拦截并给出对应命令（Windows 管理员 PowerShell 执行一次 `New-NetFirewallRule` 放行 TCP `19420`，或 Linux 执行 `sudo ufw allow 19420/tcp`），放行后让 AI 再查一次 `list_nodes` 即可看到两台电脑均为 `ONLINE`。
+3. **若探测超时（初始握手 / 防火墙拦截）**：
+   - 先确认两台电脑处于同一个 Radmin VPN 房间且彼此亮绿灯（刚加入房间时首次隧道握手可能需要几秒）；
+   - 如确系防火墙拦截入站，工具会明确提示是哪台电脑的端口被拦截并给出对应命令（Windows 管理员 PowerShell 执行一次 `New-NetFirewallRule` 放行 TCP `19420`，或 Linux 执行 `sudo ufw allow 19420/tcp`），放行后让 AI 再查一次 `list_nodes` 即可看到两台电脑均为 `ONLINE`。
 
 <details>
 <summary>命令行备选方式（<code>scripts/setup-network.mjs</code>）</summary>
 
-如果习惯手动命令行操作，也可以使用随附的零依赖脚本（同样支持配对码）：
+如果习惯手动命令行操作，也可以使用随附的零依赖脚本（`--name` 可省略，默认取本机系统设备名）：
 
 ```bash
-# 电脑 A 初始化并输出配对码
-node scripts/setup-network.mjs init --name desktop
+# 电脑 A 初始化并输出配对码（默认取系统设备名，也可用 --name 自定义）
+node scripts/setup-network.mjs init
 
 # 电脑 B 使用配对码添加对端
 node scripts/setup-network.mjs add-peer --code "conv-relay-pair:v1:..."
@@ -110,10 +112,12 @@ node scripts/setup-network.mjs status
 
 </details>
 
+> **更新插件提示**：通过 `git pull && node scripts/install.mjs` 更新插件代码后，需在 Antigravity 左侧 **Plugins > Installed** 关闭再重新开启一次 **Conversation Relay** 使新代码生效（日常使用 `manage_network` 修改配网则实时热重载，无需重开插件）。
+
 ### 跨电脑对话示例
-- *“看看 `desktop` 上有哪些工作区和对话。”*
-- *“让 `desktop` 的 `ml-training` 工作区用 `Gemini Neon High` 新开一个对话跑评估，跑完把结果拿回来。”*
-- *“给 `desktop` 上那个训练对话发消息（要求异步回调），跑完把指标发回我当前对话。”*
+- *“看看 `workstation` 上有哪些工作区和对话。”*
+- *“让 `workstation` 的 `ml-training` 工作区用 `Gemini Neon High` 新开一个对话跑评估，跑完把结果拿回来。”*
+- *“给 `workstation` 上那个训练对话发消息（要求异步回调），跑完把指标发回我当前对话。”*
 
 ---
 

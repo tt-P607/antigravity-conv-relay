@@ -627,115 +627,222 @@ export function validatePeerBindConfig(netCfg) {
   return { shouldListen: true };
 }
 
-/**
- * Call a remote direct-mode peer over HTTP with Bearer token + AES-256-GCM body encryption.
- */
-export async function callRemotePeer(peer, route, body, { callerNode = '', timeoutMs = 30000 } = {}) {
-  const controller = new AbortController();
-  const effectiveTimeout = Math.max(timeoutMs, peer.timeout_ms || 30000);
-  const timer = setTimeout(() => controller.abort(), effectiveTimeout);
+export const DEFAULT_PEER_TIMEOUT_MS = 30000;
+export const DEFAULT_PROBE_TIMEOUT_MS = 5000;
+export const DEFAULT_PROBE_RETRIES = 1;
+export const DEFAULT_READ_RETRIES = 1;
+export const DEFAULT_RETRY_DELAY_MS = 600;
 
-  try {
-    const encryptedBody = encryptPayload(body ?? {}, peer.token);
-    const res = await fetch(`${peer.url}${route}`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${peer.token}`,
-        [ENCRYPTED_HEADER]: '1',
-        [NODE_HEADER]: callerNode || '',
-        [PROTOCOL_HEADER]: PROTOCOL_VERSION,
-      },
-      body: encryptedBody,
-      signal: controller.signal,
-    });
+export const RETRYABLE_READ_ROUTES = new Set([
+  '/api/projects/list',
+  '/api/conversations/list',
+  '/api/conversations/get',
+  '/api/conversations/read',
+  '/api/models/list',
+  '/api/messages/status',
+]);
 
-    const rawText = await res.text();
-    let parsed;
-    if (res.headers.get(ENCRYPTED_HEADER) === '1') {
-      parsed = decryptPayload(rawText, peer.token);
-    } else {
-      try {
-        parsed = rawText ? JSON.parse(rawText) : {};
-      } catch {
-        parsed = { raw: rawText };
-      }
-    }
-
-    if (!res.ok) {
-      const errMsg = parsed?.error || `Peer HTTP ${res.status}`;
-      const err = new Error(`远端节点 "${peer.name}" 返回错误: ${errMsg}`);
-      err.statusCode = res.status;
-      throw err;
-    }
-    return parsed;
-  } catch (err) {
-    if (err?.name === 'AbortError') {
-      throw new Error(`连接远端节点 "${peer.name}" 超时 (${Math.round(effectiveTimeout / 1000)}s)`);
-    }
-    throw err;
-  } finally {
-    clearTimeout(timer);
-  }
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-export async function probeRemotePeer(peer, callerNode = '') {
-  const t0 = Date.now();
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 4000);
-  try {
-    const res = await fetch(`${peer.url}/health`, {
-      method: 'GET',
-      headers: {
-        Authorization: `Bearer ${peer.token}`,
-        [NODE_HEADER]: callerNode || '',
-        [PROTOCOL_HEADER]: PROTOCOL_VERSION,
-      },
-      signal: controller.signal,
-    });
-    const text = await res.text();
-    let data = {};
+function isTransientNetworkError(err) {
+  if (!err) return false;
+  if (err.name === 'AbortError') return true;
+  if (typeof err.statusCode === 'number') {
+    return err.statusCode === 502 || err.statusCode === 503 || err.statusCode === 504;
+  }
+  const code = String(err?.cause?.code || err?.code || '').toUpperCase();
+  if (
+    [
+      'ECONNRESET',
+      'ECONNREFUSED',
+      'ETIMEDOUT',
+      'EHOSTUNREACH',
+      'ENETUNREACH',
+      'EPIPE',
+      'UND_ERR_CONNECT_TIMEOUT',
+      'UND_ERR_HEADERS_TIMEOUT',
+      'UND_ERR_SOCKET',
+    ].includes(code)
+  ) {
+    return true;
+  }
+  const msg = String(err?.message || '').toLowerCase();
+  return msg.includes('fetch failed') || msg.includes('network') || msg.includes('socket');
+}
+
+/**
+ * Call a remote direct-mode peer over HTTP with Bearer token + AES-256-GCM body encryption.
+ * Strictly read-only idempotent routes retry transient network/timeout hiccups once by default;
+ * write and stateful routes never blind-retry to avoid duplicate deliveries.
+ */
+export async function callRemotePeer(
+  peer,
+  route,
+  body,
+  {
+    callerNode = '',
+    timeoutMs = DEFAULT_PEER_TIMEOUT_MS,
+    retries,
+    retryDelayMs = DEFAULT_RETRY_DELAY_MS,
+  } = {},
+) {
+  const effectiveTimeout = Math.max(timeoutMs, peer.timeout_ms || DEFAULT_PEER_TIMEOUT_MS);
+  const maxRetries =
+    typeof retries === 'number' && Number.isInteger(retries) && retries >= 0
+      ? retries
+      : (RETRYABLE_READ_ROUTES.has(route) ? DEFAULT_READ_RETRIES : 0);
+
+  let lastErr = null;
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), effectiveTimeout);
+
     try {
-      data = res.headers.get(ENCRYPTED_HEADER) === '1'
-        ? decryptPayload(text, peer.token)
-        : JSON.parse(text || '{}');
-    } catch {
-      data = {};
+      const encryptedBody = encryptPayload(body ?? {}, peer.token);
+      const res = await fetch(`${peer.url}${route}`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${peer.token}`,
+          [ENCRYPTED_HEADER]: '1',
+          [NODE_HEADER]: callerNode || '',
+          [PROTOCOL_HEADER]: PROTOCOL_VERSION,
+        },
+        body: encryptedBody,
+        signal: controller.signal,
+      });
+
+      const rawText = await res.text();
+      let parsed;
+      if (res.headers.get(ENCRYPTED_HEADER) === '1') {
+        parsed = decryptPayload(rawText, peer.token);
+      } else {
+        try {
+          parsed = rawText ? JSON.parse(rawText) : {};
+        } catch {
+          parsed = { raw: rawText };
+        }
+      }
+
+      if (!res.ok) {
+        const errMsg = parsed?.error || `Peer HTTP ${res.status}`;
+        const err = new Error(`远端节点 "${peer.name}" 返回错误: ${errMsg}`);
+        err.statusCode = res.status;
+        throw err;
+      }
+      return parsed;
+    } catch (err) {
+      lastErr = err;
+      if (attempt < maxRetries && isTransientNetworkError(err)) {
+        const waitMs = Math.max(0, retryDelayMs * (attempt + 1));
+        if (waitMs > 0) await sleep(waitMs);
+        continue;
+      }
+      if (err?.name === 'AbortError') {
+        throw new Error(`连接远端节点 "${peer.name}" 超时 (${Math.round(effectiveTimeout / 1000)}s)`);
+      }
+      throw err;
+    } finally {
+      clearTimeout(timer);
     }
-    if (!res.ok) {
+  }
+
+  throw lastErr || new Error(`无法连接远端节点 "${peer.name}"`);
+}
+
+/**
+ * Probe remote peer health with configurable short backoff retries so initial VPN tunnel
+ * handshakes or brief NAT jitter do not produce false offline errors.
+ */
+export async function probeRemotePeer(
+  peer,
+  callerNode = '',
+  {
+    timeoutMs = DEFAULT_PROBE_TIMEOUT_MS,
+    retries = DEFAULT_PROBE_RETRIES,
+    retryDelayMs = DEFAULT_RETRY_DELAY_MS,
+  } = {},
+) {
+  const maxRetries = Number.isInteger(retries) && retries >= 0 ? retries : DEFAULT_PROBE_RETRIES;
+  let lastFailure = null;
+
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    const t0 = Date.now();
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const res = await fetch(`${peer.url}/health`, {
+        method: 'GET',
+        headers: {
+          Authorization: `Bearer ${peer.token}`,
+          [NODE_HEADER]: callerNode || '',
+          [PROTOCOL_HEADER]: PROTOCOL_VERSION,
+        },
+        signal: controller.signal,
+      });
+      const text = await res.text();
+      let data = {};
+      try {
+        data = res.headers.get(ENCRYPTED_HEADER) === '1'
+          ? decryptPayload(text, peer.token)
+          : JSON.parse(text || '{}');
+      } catch {
+        data = {};
+      }
+      if (!res.ok) {
+        lastFailure = {
+          node: peer.name,
+          is_self: false,
+          transport: peer.transport,
+          url: peer.url,
+          online: false,
+          latency_ms: Date.now() - t0,
+          attempts: attempt + 1,
+          error: data?.error || `HTTP ${res.status}`,
+        };
+        if (attempt < maxRetries && (res.status === 502 || res.status === 503 || res.status === 504)) {
+          const waitMs = Math.max(0, retryDelayMs * (attempt + 1));
+          if (waitMs > 0) await sleep(waitMs);
+          continue;
+        }
+        return lastFailure;
+      }
       return {
+        node: peer.name,
+        remote_node_name: data.node_name || peer.name,
+        is_self: false,
+        transport: peer.transport,
+        url: peer.url,
+        online: true,
+        latency_ms: Date.now() - t0,
+        attempts: attempt + 1,
+        platform: data.platform || '',
+        allow_remote_write: data.allow_remote_write !== false,
+        description: peer.description || '',
+      };
+    } catch (err) {
+      lastFailure = {
         node: peer.name,
         is_self: false,
         transport: peer.transport,
         url: peer.url,
         online: false,
         latency_ms: Date.now() - t0,
-        error: data?.error || `HTTP ${res.status}`,
+        attempts: attempt + 1,
+        error: err?.name === 'AbortError' ? 'timeout' : (err?.cause?.code || err?.message || 'unreachable'),
       };
+      if (attempt < maxRetries && isTransientNetworkError(err)) {
+        const waitMs = Math.max(0, retryDelayMs * (attempt + 1));
+        if (waitMs > 0) await sleep(waitMs);
+        continue;
+      }
+      return lastFailure;
+    } finally {
+      clearTimeout(timer);
     }
-    return {
-      node: peer.name,
-      remote_node_name: data.node_name || peer.name,
-      is_self: false,
-      transport: peer.transport,
-      url: peer.url,
-      online: true,
-      latency_ms: Date.now() - t0,
-      platform: data.platform || '',
-      allow_remote_write: data.allow_remote_write !== false,
-      description: peer.description || '',
-    };
-  } catch (err) {
-    return {
-      node: peer.name,
-      is_self: false,
-      transport: peer.transport,
-      url: peer.url,
-      online: false,
-      latency_ms: Date.now() - t0,
-      error: err?.name === 'AbortError' ? 'timeout' : (err?.cause?.code || err?.message || 'unreachable'),
-    };
-  } finally {
-    clearTimeout(timer);
   }
+
+  return lastFailure;
 }

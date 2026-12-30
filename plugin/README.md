@@ -21,13 +21,13 @@ Antigravity App（桌面端）跨对话、跨工作区与多机直连协作插�
 ## 安全与防循环机制
 
 - **默认零外联**：未配置 `network.json` 时不监听对外端口，纯本机使用零网络暴露。
-- **跨机端到端加密与私网绑定**：跨机直连默认仅允许绑定局域网或虚拟局域网 IP（如 Radmin VPN / Tailscale / ZeroTier / LAN），自动过滤 WSL/Docker/代理虚拟网卡；全程 Bearer Token 鉴权 + AES-256-GCM 载荷加密；`manage_network` 严格限制仅本机可调；支持只读开关（`allow_remote_write`）与节点白名单（`allowed_peers`）。
+- **跨机端到端加密、私网绑定与稳健重试**：跨机直连默认仅允许绑定局域网或虚拟局域网 IP（如 Radmin VPN / Tailscale / ZeroTier / LAN），自动过滤 WSL/Docker/代理虚拟网卡，节点名默认取系统设备名（`os.hostname()`，可随时自定义修改）；全程 Bearer Token 鉴权 + AES-256-GCM 载荷加密；`manage_network` 严格限制仅本机可调；支持只读开关（`allow_remote_write`）、节点白名单（`allowed_peers`）与开机网卡延迟自愈；健康探测与只读幂等请求遇瞬时抖动自动短退避重试，写操作不盲目重试防重复投递，并支持按节点配置 `timeout_ms`。
 - **后台防循环**：跳数上限（默认 6 跳，跨重启持久恢复）与往返追踪均在后台静默维护。
-- **限流、去重与脱敏**：单对对话 60 秒最多 10 条、全局最多 30 条；5 秒重复内容自动去重；`agentapi` 全程参数数组调用，敏感令牌与一次性配对票据自动脱敏。
+- **限流、去重与脱敏**：单对对话 60 秒最多 10 条、全局最多 30 条；5 秒重复内容自动去重；`agentapi` 全程参数数组调用，敏感令牌、房间密码与一次性配对票据自动脱敏。
 
 ## 管理与限制
 
-- **启用 / 停用**：在 Antigravity App 左侧 **Plugins > Installed** 中开关 **Conversation Relay**（后台进程随插件同步启停；跨机网络配置支持热重载，修改后无需重新开关插件）。
+- **启用 / 停用与升级**：在 Antigravity App 左侧 **Plugins > Installed** 中开关 **Conversation Relay**（后台进程随插件同步启停；日常改跨机配网支持实时热重载免重启，更新插件代码后关闭再重新开启一次即可加载新代码）。
 - **日志与数据目录**：
   - 日志：`~/.gemini/antigravity/sidecar_data/conv-relay/dispatcher/logs/`
   - 队列与投递记录：`~/.gemini/antigravity/sidecar_data/conv-relay/dispatcher/data/`

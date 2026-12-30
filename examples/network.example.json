@@ -10,6 +10,7 @@
     "laptop-work": {
       "url": "http://26.0.0.11:19420",
       "token": "replace-with-laptop-work-token",
+      "timeout_ms": 30000,
       "description": "Secondary workstation connected over Radmin VPN / Tailscale / LAN"
     }
   }

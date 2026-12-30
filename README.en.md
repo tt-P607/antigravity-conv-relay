@@ -12,7 +12,8 @@ A zero-dependency global plugin for **Google Antigravity App (Desktop)** that en
 - **AI-Managed Multi-Machine Direct Peer Setup (Live Hot-Reload & One-Paste Pairing)**:
   - Zero-config local-only mode by default (no open network ports, zero outbound traffic).
   - Universal **Direct Peer mode** works over any LAN or virtual LAN (**Radmin VPN**, **Tailscale**, **ZeroTier**, **WireGuard**, or local Wi-Fi/Ethernet) with no central server required.
-  - Built-in local-only `manage_network` MCP tool automatically inspects OS & routable interfaces (skipping local-only WSL/Docker/proxy TUN adapters), live hot-reloads the peer listener without restarting the plugin, and completes **bidirectional pairing in a single paste** via a 10-minute one-time pairing code.
+  - Built-in local-only `manage_network` MCP tool automatically inspects OS & routable interfaces (skipping local-only WSL/Docker/proxy TUN adapters), generates and remembers a standardized local VPN room name & 14-char password (`vpn_room`), live hot-reloads the peer listener without restarting the plugin, self-heals after delayed VPN boot, and completes **bidirectional pairing in a single paste** via a 10-minute one-time pairing code.
+  - **Resilient Retry Policy**: Health probes (`list_nodes` / `pair`) and strictly read-only idempotent calls automatically retry transient VPN tunnel handshakes or network jitter with short backoff, while write routes (`send_message` / `create_conversation`) never blind-retry to prevent duplicate deliveries; per-peer `timeout_ms` (default `30000`) is configurable in `network.json`.
 - **Unified Single-Line Attribution Header**:
   - Every relayed prompt starts with `[跨对话 AI 消息 | 来源: <project> / <conversation>]` (prefixed with `<node>` for cross-machine calls) and stays in the target conversation's chat history.
   - Default sync workflow uses `read_conversation` and `wait_conversation`; optional async callbacks add `| Reply-To: <target>` to the same header line.
@@ -69,13 +70,13 @@ Open Antigravity App → **Plugins > Installed** → ensure **Conversation Relay
 
 ### 2. One-Paste Bidirectional Pairing Inside Antigravity Chat
 
-1. **On Machine A**, ask Antigravity: *"Enable cross-machine relay as `desktop` and give me a pairing code."*
-   - The AI calls `manage_network(action="init", node_name="desktop")`, hot-starts the peer listener live, and returns a single 10-minute pairing code (`conv-relay-pair:v1:...`).
+1. **On Machine A**, ask Antigravity: *"Enable cross-machine relay and give me a pairing code."*
+   - The AI calls `manage_network(action="init")` (**omitting `node_name` automatically uses the normalized OS hostname `os.hostname()`**, and you can pass a custom `node_name` at any time without rotating tokens), hot-starts the peer listener live, and returns a single 10-minute pairing code (`conv-relay-pair:v1:...`).
 2. **On Machine B**, paste that code into Antigravity chat: *"Pair with `conv-relay-pair:v1:...`"*
-   - The AI calls `manage_network(action="pair", pairing_code=...)`, automatically picks the matching VPN/LAN interface, hot-starts Machine B's listener, adds Machine A, and completes reverse registration back on Machine A in one step!
-3. If either side's firewall blocks inbound TCP `19420`, the tool pinpoints which machine needs a rule and prints the exact command (`New-NetFirewallRule` on Windows or `sudo ufw allow 19420/tcp` on Linux).
+   - The AI calls `manage_network(action="pair", pairing_code=...)`, automatically picks the matching VPN/LAN interface, hot-starts Machine B's listener, adds Machine A (with multi-attempt backoff to survive initial Radmin VPN tunnel setup), and completes reverse registration back on Machine A in one step.
+3. If probes still time out, confirm both machines are in the same Radmin VPN room (initial handshake can take a few seconds) and allow inbound TCP `19420` on the flagged machine (`New-NetFirewallRule` on Windows or `sudo ufw allow 19420/tcp` on Linux).
 
-*(Prefer CLI? `node scripts/setup-network.mjs init --name desktop` and `node scripts/setup-network.mjs add-peer --code "conv-relay-pair:v1:..."` are also available.)*
+*(Prefer CLI? `node scripts/setup-network.mjs init` — `--name` defaults to OS hostname — and `node scripts/setup-network.mjs add-peer --code "conv-relay-pair:v1:..."` are also available. When upgrading plugin code via `git pull && node scripts/install.mjs`, toggle **Conversation Relay** off/on once under **Plugins > Installed** to load the updated code.)*
 
 ---
 

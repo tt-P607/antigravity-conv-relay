@@ -24,6 +24,7 @@ test('repository contains zero hardcoded user home paths or live secret tokens',
     /\/Users\/(?!demo\b|alice\b|user\b|<user>)[A-Za-z0-9._-]+/,
     /sk-[a-zA-Z0-9]{20,}/,
     /Bearer\s+[0-9a-f]{40,}/i,
+    /conv-relay-pair:v1:[A-Za-z0-9_-]{20,}/,
     /x-antigravity-csrf-token\s*:\s*[0-9a-f-]{16,}/i,
   ];
 

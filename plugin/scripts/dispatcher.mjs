@@ -738,10 +738,12 @@ export async function createDispatcherApp(options = {}) {
     for (const [k, v] of Object.entries(peersObj || {})) {
       const pname = normalizeNodeName(k);
       if (!pname || !v?.url || !v?.token) continue;
+      const timeoutMs = Number.parseInt(String(v.timeout_ms ?? ''), 10);
       out[pname] = {
         url: String(v.url).trim().replace(/\/+$/, ''),
         token: String(v.token).trim(),
         ...(v.description ? { description: String(v.description).trim() } : {}),
+        ...(Number.isInteger(timeoutMs) && timeoutMs > 0 && timeoutMs !== 30000 ? { timeout_ms: timeoutMs } : {}),
       };
     }
     return out;
@@ -1027,6 +1029,7 @@ export async function createDispatcherApp(options = {}) {
     const reverseProbe = await probeRemotePeer(
       { name: peerName, transport: 'direct', url: peerUrl, token: peerToken, description },
       updated.node_name,
+      { retries: 2, timeoutMs: 5500, retryDelayMs: 800 },
     );
     log(`auto-paired remote peer "${peerName}" (${peerUrl}) reverse_online=${reverseProbe.online}`);
 
@@ -1342,6 +1345,7 @@ export async function createDispatcherApp(options = {}) {
       const forwardProbe = await probeRemotePeer(
         { name: peerName, transport: 'direct', url: peerUrl, token: peerToken, description },
         updated.node_name,
+        { retries: 2, timeoutMs: 5500, retryDelayMs: 800 },
       );
 
       let reverseRegistered = false;
@@ -1388,7 +1392,7 @@ export async function createDispatcherApp(options = {}) {
           side: 'remote',
           node: peerName,
           reason: forwardProbe.error,
-          hint: `本机无法连到对端 "${peerName}" (${peerUrl})，原因：${forwardProbe.error}。请确认两台电脑在同一个虚拟局域网/Wi-Fi 下，且对端电脑防火墙已放行 TCP 端口。`,
+          hint: `本机无法连到对端 "${peerName}" (${peerUrl})，原因：${forwardProbe.error}（已重试 ${forwardProbe.attempts || 1} 次）。请确认两台电脑在同一个虚拟局域网/Wi-Fi 下（如刚加入 Radmin VPN 可稍等几秒再测），且对端电脑防火墙已放行 TCP 端口。`,
         });
       }
       if (reverseRegistered && reverseProbe && !reverseProbe.online) {
@@ -1397,7 +1401,7 @@ export async function createDispatcherApp(options = {}) {
           node: updated.node_name,
           reason: reverseProbe.error,
           firewall: getFirewallCommand(actualPeerPort, process.platform),
-          hint: `对端 "${peerName}" 已注册本机，但反向探测本机 (${activePeerBindHost}:${actualPeerPort}) 失败（${reverseProbe.error}），通常是本机防火墙拦截了入站端口，请执行 firewall.command 放行一次。`,
+          hint: `对端 "${peerName}" 已注册本机，但反向探测本机 (${activePeerBindHost}:${actualPeerPort}) 失败（${reverseProbe.error}，已重试 ${reverseProbe.attempts || 1} 次），通常是本机防火墙拦截了入站端口，请执行 firewall.command 放行一次。`,
         });
       }
 
