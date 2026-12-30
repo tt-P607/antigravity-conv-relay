@@ -38,7 +38,7 @@
 ### 方式 A（最省事）：直接把下面这段提示词发给 Antigravity 里的 AI
 
 > **“帮我安装并配置跨电脑协作插件 `antigravity-conv-relay`：  
-> 1. 克隆仓库 `<your-repo-url>` 到本地目录，执行 `node scripts/install.mjs` 安装全局插件；  
+> 1. 克隆仓库 `https://github.com/tt-P607/antigravity-conv-relay.git` 到本地目录，执行 `node scripts/install.mjs` 安装全局插件；  
 > 2. 告诉我到 Antigravity 左侧 Plugins > Installed 启用 **Conversation Relay**，我启用后回复你继续；  
 > 3. 启用后先调用 `manage_network(action="inspect")` 体检本机系统和网络：  
 >    - 如果我还没装虚拟局域网且两台电脑不在同一路由器下，Windows 优先帮我用 `winget install --id Famatech.RadminVPN --exact --accept-package-agreements --accept-source-agreements` 安装 Radmin VPN（跨系统或 Linux 用 Tailscale 一键脚本），并用大白话一步步指引我完成需要人工点击的操作（如系统授权框、加入网络/登录账号）；  
@@ -48,7 +48,7 @@
 ### 方式 B（手动命令行安装）
 
 ```bash
-git clone <your-repo-url> antigravity-conv-relay
+git clone https://github.com/tt-P607/antigravity-conv-relay.git antigravity-conv-relay
 cd antigravity-conv-relay
 node scripts/install.mjs
 ```

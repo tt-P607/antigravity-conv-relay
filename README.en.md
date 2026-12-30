@@ -36,7 +36,7 @@ Requirements: **Google Antigravity App (Desktop)** and **Node.js 20+**.
 Paste this prompt into Antigravity chat:
 
 > **"Install and set up the `antigravity-conv-relay` plugin for me:  
-> 1. Clone `<your-repo-url>` and run `node scripts/install.mjs`;  
+> 1. Clone `https://github.com/tt-P607/antigravity-conv-relay.git` and run `node scripts/install.mjs`;  
 > 2. Tell me to enable **Conversation Relay** under Plugins > Installed and wait for my confirmation;  
 > 3. Once enabled, call `manage_network(action="inspect")` to detect my OS and VPN/LAN status. If I need a virtual LAN, install the OS-recommended VPN via CLI (Radmin VPN on Windows via `winget`, or Tailscale on Linux/macOS/cross-OS) and guide me step-by-step only through the steps that require manual clicks;  
 > 4. Run `manage_network(action="init")` to generate a pairing code (or `manage_network(action="pair")` with the pairing code I provide), handle any firewall rule if needed, and verify with `list_nodes` that both machines are `ONLINE`."**
@@ -44,7 +44,7 @@ Paste this prompt into Antigravity chat:
 ### Option B (Manual CLI)
 
 ```bash
-git clone <your-repo-url> antigravity-conv-relay
+git clone https://github.com/tt-P607/antigravity-conv-relay.git antigravity-conv-relay
 cd antigravity-conv-relay
 node scripts/install.mjs
 ```

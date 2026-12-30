@@ -4,6 +4,11 @@
   "description": "Cross-conversation, cross-workspace, and multi-machine direct peer messaging plugin for Google Antigravity App.",
   "type": "module",
   "license": "MIT",
+  "homepage": "https://github.com/tt-P607/antigravity-conv-relay#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/tt-P607/antigravity-conv-relay.git"
+  },
   "engines": {
     "node": ">=20.0.0"
   },
