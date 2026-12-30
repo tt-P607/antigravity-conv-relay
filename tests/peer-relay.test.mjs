@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { createDispatcherApp } from '../plugin/scripts/dispatcher.mjs';
+import { decodePairingCode, encryptPayload, ENCRYPTED_HEADER, NODE_HEADER } from '../plugin/scripts/network.mjs';
 import { writeJsonAtomicSync } from '../plugin/scripts/shared.mjs';
 
 function createMockNodeEnv(rootDir, nodeName, projectDefs) {
@@ -263,6 +264,136 @@ test('two peered nodes exchange encrypted cross-machine calls, callbacks, and en
     // 8. Unauthorized direct request to peer listener is rejected with 401
     const unauth = await fetch(`${appB.peerUrl}/health`);
     assert.equal(unauth.status, 401);
+  } finally {
+    await appA.close();
+    await appB.close();
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('manage_network supports live hot-start, 1-paste bidirectional auto-pairing, replay protection, and remote blocking', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'conv-relay-autopair-'));
+  const envA = createMockNodeEnv(tmp, 'workstation', [
+    { id: 'proj-gpu', name: 'GPU-Lab', projectResources: { resources: [{ folderUri: 'file:///D:/work/gpu-lab' }] } },
+  ]);
+  const envB = createMockNodeEnv(tmp, 'notebook', [
+    { id: 'proj-web', name: 'Web-Client', projectResources: { resources: [{ folderUri: 'file:///C:/work/web-client' }] } },
+  ]);
+
+  const netPathA = path.join(envA.pluginDataDir, 'network.json');
+  const netPathB = path.join(envB.pluginDataDir, 'network.json');
+
+  // Start BOTH nodes with ZERO network.json (pure local-only mode)
+  const appA = await createDispatcherApp({
+    ...envA,
+    networkConfigPath: netPathA,
+    writeBridgeFiles: false,
+    silent: true,
+  });
+  const appB = await createDispatcherApp({
+    ...envB,
+    networkConfigPath: netPathB,
+    writeBridgeFiles: false,
+    silent: true,
+  });
+
+  try {
+    assert.equal(appA.peerUrl, '');
+    assert.equal(appB.peerUrl, '');
+
+    // 1. inspect reports unconfigured local-only state + OS guide
+    const inspected = await localPost(appA, '/api/network/manage', { action: 'inspect' });
+    assert.equal(inspected.status, 200);
+    assert.equal(inspected.data.network_config.peer_listening, false);
+    assert.ok(inspected.data.environment.recommended_vpn_guide.primary.name);
+
+    // 2. init on Node A hot-starts peer listener live & issues a 1-paste pairing code
+    const initA = await localPost(appA, '/api/network/manage', {
+      action: 'init',
+      node_name: 'workstation',
+      listen_host: '127.0.0.1',
+      listen_port: 0,
+    });
+    assert.equal(initA.status, 200);
+    assert.equal(initA.data.ok, true);
+    assert.equal(initA.data.hot_reloaded, true);
+    assert.ok(appA.peerUrl.startsWith('http://127.0.0.1:'));
+    assert.ok(initA.data.pairing_code.startsWith('conv-relay-pair:v1:'));
+
+    const decodedA = decodePairingCode(initA.data.pairing_code);
+    assert.ok(decodedA.pair_secret.length >= 16);
+
+    // 3. pair on Node B with that single pairing code auto-starts B AND auto-registers B back on A!
+    const pairB = await localPost(appB, '/api/network/manage', {
+      action: 'pair',
+      pairing_code: initA.data.pairing_code,
+      node_name: 'notebook',
+      listen_host: '127.0.0.1',
+      listen_port: 0,
+    });
+    assert.equal(pairB.status, 200);
+    assert.equal(pairB.data.ok, true);
+    assert.equal(pairB.data.auto_initialized_local_listener, true);
+    assert.equal(pairB.data.forward_ok, true);
+    assert.equal(pairB.data.reverse_registered, true);
+    assert.equal(pairB.data.reverse_probe.online, true);
+    assert.equal(pairB.data.bidirectional_completed, true);
+    assert.ok(appB.peerUrl.startsWith('http://127.0.0.1:'));
+
+    // 4. Both sides immediately see each other ONLINE and can query remote projects!
+    const nodesA = await localPost(appA, '/api/nodes/list');
+    assert.equal(nodesA.data.nodes.find((n) => n.node === 'notebook')?.online, true);
+    const nodesB = await localPost(appB, '/api/nodes/list');
+    assert.equal(nodesB.data.nodes.find((n) => n.node === 'workstation')?.online, true);
+
+    const remoteFromA = await localPost(appA, '/api/projects/list', { node: 'notebook' });
+    assert.equal(remoteFromA.status, 200);
+    assert.ok(remoteFromA.data.projects.some((p) => p.project_name === 'Web-Client'));
+
+    const remoteFromB = await localPost(appB, '/api/projects/list', { node: 'workstation' });
+    assert.equal(remoteFromB.status, 200);
+    assert.ok(remoteFromB.data.projects.some((p) => p.project_name === 'GPU-Lab'));
+
+    // 5. Replaying the consumed one-time pair_secret is strictly rejected (403)
+    const replayRes = await fetch(`${appA.peerUrl}/api/network/complete-pair`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${decodedA.token}`,
+        [ENCRYPTED_HEADER]: '1',
+        [NODE_HEADER]: 'intruder',
+      },
+      body: encryptPayload(
+        {
+          pair_secret: decodedA.pair_secret,
+          peer_name: 'intruder',
+          peer_url: 'http://127.0.0.1:19999',
+          peer_token: 'z'.repeat(32),
+        },
+        decodedA.token,
+      ),
+    });
+    assert.equal(replayRes.status, 403);
+
+    // 6. Calling /api/network/manage remotely over peer socket is strictly blocked (403)
+    const remoteManageRes = await fetch(`${appA.peerUrl}/api/network/manage`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${decodedA.token}`,
+        [ENCRYPTED_HEADER]: '1',
+        [NODE_HEADER]: 'notebook',
+      },
+      body: encryptPayload({ action: 'disable' }, decodedA.token),
+    });
+    assert.equal(remoteManageRes.status, 403);
+
+    // 7. Local disable hot-stops peer listener live while preserving peers
+    const disabled = await localPost(appA, '/api/network/manage', { action: 'disable' });
+    assert.equal(disabled.status, 200);
+    assert.equal(disabled.data.peer_listening, false);
+    assert.deepEqual(disabled.data.preserved_peers, ['notebook']);
+    assert.equal(appA.peerUrl, '');
   } finally {
     await appA.close();
     await appB.close();

@@ -1,14 +1,16 @@
 ---
 name: conv-relay
 description: >-
-  在 Antigravity App 的不同独立对话、不同工作区或已互联的多台电脑之间列出项目和对话、读取对话内容、发送消息并等待回复、指定具体模型，或在指定工作区项目中新建对话执行任务。当用户提到跨对话发消息、跨工作区协作、跨电脑派活、查看其他对话内容、列出工作区/对话或在指定项目新建对话时启用。
+  在 Antigravity App 的不同独立对话、不同工作区或已互联的多台电脑之间列出项目和对话、读取对话内容、发送消息并等待回复、指定具体模型、在指定工作区项目中新建对话，以及全自动引导与配置跨电脑互联配对。当用户提到跨对话发消息、跨工作区协作、跨电脑派活、配置跨电脑互联、跨机配对、连接另一台电脑、安装 Radmin VPN / Tailscale 联机、查看其他对话内容、列出工作区/对话或在指定项目新建对话时启用。
 ---
 
-# Conversation Relay 使用指引
+# Conversation Relay 使用与托管配网指引
 
-通过 MCP 服务 `conv-relay_relay` 与本机或已互联的远端电脑上的独立顶层对话协作。所有工具均支持可选的 `node` 参数（不填为本机，填入远端节点名如 `"workstation"` 即透明路由到对应电脑）。
+通过 MCP 服务 `conv-relay_relay` 与本机或已互联的远端电脑上的独立顶层对话协作。除 `list_nodes` 与本机专用的 `manage_network` 外，所有工具均支持可选的 `node` 参数（不填为本机，填入远端节点名如 `"workstation"` 即透明路由到对应电脑）。
 
-## 标准工作流
+---
+
+## 一、日常跨对话 / 跨工作区 / 跨电脑协作流程
 
 1. **查看在线节点、工作区与对话**
    - `list_nodes`：列出本机与所有已配对远端电脑的在线状态和延迟。
@@ -30,3 +32,48 @@ description: >-
 
 5. **查询投递状态**
    - `get_message_status`：按 `message_id` 查询投递状态，或不传参数查看最近投递记录。
+
+---
+
+## 二、跨电脑互联托管配置流程（AI 全程代办，用户最少操作）
+
+当用户提出“帮我配置跨电脑互联 / 连接另一台电脑 / 帮我配对 <配对码>”时，全程由 AI 通过本机专用的 `manage_network` 工具自动完成（配置变更实时热生效，无需重启插件），**只把真正需要人工点击的步骤用大白话教给用户**：
+
+### 第 1 步：自动体检本机网络与 VPN 状态
+- 先调用 `manage_network(action="inspect")`，一次性拿齐本机系统（Windows / Linux / macOS）、可用私网/VPN 网卡（已自动跳过 WSL、Docker、代理 TUN 等本地虚拟网卡）、Radmin VPN / Tailscale 安装与连接状态，以及对应系统的官方安装指引。
+
+### 第 2 步：若未打通虚拟局域网（且不在同一 Wi-Fi/路由器下），按系统引导安装首选 VPN
+能用终端自动安装的先征得用户同意后直接代装，**绝不让用户自己到处找链接**：
+
+- **Windows ↔ Windows 首选：Radmin VPN（免费、免注册账号、最轻量）**
+  - 官方下载页：`https://www.radmin-vpn.com/`
+  - AI 可直接代跑安装命令（会弹一次系统 UAC 确认框）：
+    `winget install --id Famatech.RadminVPN --exact --accept-package-agreements --accept-source-agreements`
+  - 仅需用户手动完成 1 步：打开 Radmin VPN → 点顶部「网络」→ 第一台电脑点「创建网络」设个网络名和密码 → 另一台电脑点「网络 → 加入网络」输入同一网络名和密码，两台都出现绿色在线与 `26.x.x.x` 地址后告诉 AI 继续。
+
+- **Linux 首选 / 跨系统（Win ↔ Linux / macOS）首选：Tailscale（个人免费；Radmin VPN 仅支持 Windows）**
+  - Linux 官方页：`https://tailscale.com/download/linux`
+    一键安装：`curl -fsSL https://tailscale.com/install.sh | sh && sudo tailscale up`
+  - Windows 官方页：`https://tailscale.com/download/windows`
+    命令安装：`winget install --id Tailscale.Tailscale --exact --accept-package-agreements --accept-source-agreements`
+  - macOS 官方页：`https://tailscale.com/download/macos`（或 Mac App Store / `brew install --cask tailscale`）
+  - 仅需用户手动完成 1 步：打开终端输出或托盘弹出的登录页，在两台电脑上登录同一个账号（Google / GitHub / Microsoft），两边拿到 `100.x.x.x` 地址后告诉 AI 继续。
+
+- **同一局域网（同一路由器 / Wi-Fi）**：无需装任何 VPN，直接用检测到的 `192.168.x.x` / `10.x.x.x` 网卡即可。
+
+### 第 3 步：电脑 A 一键启动监听并生成配对码
+- 在电脑 A 上调用 `manage_network(action="init")`（可按用户习惯传 `node_name`，如 `"desktop"`）。
+- 工具会自动选好最优私网/VPN 网卡、热启动监听（无需开关插件），并返回 1 段 10 分钟内有效的一次性双向配对码 `conv-relay-pair:v1:...`。
+- 明确提醒用户：这段配对码包含本机密钥，请**直接复制发给自己另一台电脑的 Antigravity 对话**（不要发到公开群聊）。
+
+### 第 4 步：电脑 B 一次粘贴，自动完成双向配对与连通性检测
+- 用户在电脑 B 对话中粘贴配对码并说“帮我配对”。
+- 电脑 B 的 AI 直接调用 `manage_network(action="pair", pairing_code="conv-relay-pair:v1:...")`。
+- 工具会自动完成全部动作：匹配同网段网卡（如收到 `26.x.x.x` 自动选本机 Radmin VPN 网卡）→ 热启动本机监听 → 保存并探测电脑 A → 用一次性票据自动把电脑 B 反向注册回电脑 A 并双向测通。
+- 若返回 `bidirectional_completed: true`，直接告知用户“双向已全部打通”，并可顺手调用 `list_nodes` 展示两台电脑的在线延迟。
+
+### 第 5 步：若探测超时（防火墙拦截）的精准排障
+- 若 `pair` 返回 `firewall_hints`，直接按 `side`（`remote` 还是 `local`）明确告诉用户是哪台电脑的防火墙挡住了入站端口，并给出该电脑对应系统的单行放行命令：
+  - Windows：用 `firewall.elevated_launcher`（只需用户点一次 UAC“是”）或在管理员 PowerShell 运行 `firewall.command`；
+  - Linux：运行 `sudo ufw allow 19420/tcp`（或 `firewalld` 命令）。
+- 放行后直接调用 `list_nodes` 复测确认 `ONLINE`；若一次性票据已过期或未自动反向注册，把返回的 `self_pairing_code` 粘贴回电脑 A 再执行一次 `manage_network(action="pair")` 即可。

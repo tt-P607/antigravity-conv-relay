@@ -4,16 +4,17 @@
 
 让 **Google Antigravity App（桌面端）** 中彼此独立的顶层对话能够**跨工作区、跨项目、跨电脑**直接互通协作的全局开源插件（零外部依赖，纯 Node.js 原生运行）。
 
-无需再由人工充当中转复制粘贴：在任意对话里直接查看全部工作区与在线电脑、读取其他对话回复、发送带统一来源标头的消息并唤醒对方、等待结果返回、精准指定具体模型，或在指定项目里直接新开对话派活。
+无需再由人工充当中转复制粘贴：在任意对话里直接查看全部工作区与在线电脑、读取其他对话回复、发送带统一来源标头的消息并唤醒对方、等待结果返回、精准指定具体模型，或在指定项目里直接新开对话派活；跨电脑配网也全程托管给 AI，一次复制配对码即可自动双向打通。
 
 ---
 
 ## 核心特性
 
 - **真实工作区与对话发现**：直接读取 Antigravity 本机项目配置，展示用户自定义项目名、全部关联文件夹与尚无对话的空项目（自动隐藏后台 sidecar 内部项目）。
-- **跨工作区 & 跨电脑直连协作**：
+- **AI 托管式跨电脑直连（一次复制、双向打通、实时热生效）**：
   - 单机默认零配置、零网络端口暴露；
-  - 跨电脑采用**通用直连模式（Direct Peer）**：支持任意局域网或虚拟局域网（**Radmin VPN**（Windows 免费轻量）、**Tailscale**（全平台免费）、**ZeroTier**、**WireGuard** 或同一局域网 WiFi/网线），不绑定任何单一软件、不依赖第三方中转服务器。
+  - 跨电脑采用**通用直连模式（Direct Peer）**：支持任意局域网或虚拟局域网（**Radmin VPN**、**Tailscale**、**ZeroTier**、**WireGuard** 或同一局域网 Wi-Fi/网线），不依赖第三方中转服务器；
+  - 内置 `manage_network` 本机配网工具：AI 自动探测系统与网卡（自动避开 WSL / Docker / 代理 TUN 等本地虚拟网卡）、实时热启停监听（无需开关插件），支持 **10 分钟一次性双向配对码**——在电脑 B 粘贴一次即可自动完成双向注册与连通性检测。
 - **统一规范的消息格式**：
   - 所有跨对话消息以单行标头开头：`[跨对话 AI 消息 | 来源: <项目> / <对话>]`（跨机自动带上电脑名），人与目标 AI 一眼识别来源，完整保留在聊天历史气泡中。
   - 默认采用 **读/等结果模式**（`read_conversation` + `wait_conversation`），需要长任务异步回调时才在同一行追加 `| Reply-To: ...`。
@@ -23,7 +24,7 @@
   - 自动扫描本地对话记录发现未来官方上线的新模型，无需手动维护。
 - **安全与防死循环**：
   - 跨机默认仅允许绑定私网 / VPN 网卡 IP（拒绝意外暴露公网 `0.0.0.0`），全程 Bearer Token 鉴权 + **AES-256-GCM 载荷端到端加密**；
-  - 支持每台电脑独立配置只读模式（`allow_remote_write: false`）与白名单（`allowed_peers`）；
+  - `manage_network` 严格限制仅本机可调用（远端节点调用直接返回 `403`）；支持每台电脑独立配置只读模式（`allow_remote_write: false`）与白名单（`allowed_peers`）；
   - 后台静默维护跨重启防循环跳数上限（默认 6 跳）、频率限制、5 秒去重与令牌脱敏。
 
 ---
@@ -42,7 +43,7 @@ cd antigravity-conv-relay
 node scripts/install.mjs
 ```
 
-安装脚本会将 `plugin/` 复制到 `~/.gemini/config/plugins/conv-relay/`。打开 Antigravity App，在左侧 **Plugins > Installed** 中确认 **Conversation Relay** 已启用即可开始使用（若更新已有插件，关闭再重新开启一次即可生效）。
+安装脚本会将 `plugin/` 复制到 `~/.gemini/config/plugins/conv-relay/`。打开 Antigravity App，在左侧 **Plugins > Installed** 中确认 **Conversation Relay** 已启用即可开始使用（更新已有插件时关闭再重新开启一次即可生效）。
 
 ### 日常对话示例
 
@@ -53,38 +54,50 @@ node scripts/install.mjs
 
 ---
 
-## 多机跨电脑互联指南（Radmin VPN / Tailscale / ZeroTier / 局域网）
+## 多机跨电脑互联指南（推荐：全程托管给 AI 配置）
 
-假设你有两台安装好 Antigravity App 和本插件的电脑：**`desktop`** 与 **`laptop`**。
+只需在两台电脑都装好 Antigravity App 与本插件，其余网络检测、配置写入、热启动监听与双向配对都可以直接交给对话里的 AI 完成。
 
 ### 第 1 步：让两台电脑处于同一内网或虚拟局域网
-任选一种即可（插件本身完全通用）：
-- **Windows 双机推荐**：安装免费的 [Radmin VPN](https://www.radmin-vpn.com/)，两台电脑加入同一个自建私有网络（各自获得 `26.x.x.x` 虚拟局域网 IP）；
-- **跨系统推荐（Windows / macOS / Linux）**：安装 [Tailscale](https://tailscale.com/) 或 ZeroTier（获得 `100.x.x.x` 内网 IP）；
-- **同一路由器下**：直接使用局域网 IP（`192.168.x.x`）。
 
-### 第 2 步：在两台电脑上分别初始化并互加对端
+| 使用场景 | 首选方案 | 官方下载 / 一键安装 | 仅需人工操作的步骤 |
+| :--- | :--- | :--- | :--- |
+| **Windows ↔ Windows** | **Radmin VPN**（免费、免注册、最轻量） | 官网：[radmin-vpn.com](https://www.radmin-vpn.com/)<br>`winget install --id Famatech.RadminVPN --exact` | 打开软件 → 顶部「网络」→ 电脑 A 点「创建网络」设名称和密码 → 电脑 B 点「加入网络」输入同一名称和密码 |
+| **Linux / 跨系统（Win ↔ Linux / macOS）** | **Tailscale**（个人免费；Radmin VPN 仅支持 Windows） | Linux：[tailscale.com/download/linux](https://tailscale.com/download/linux)<br>`curl -fsSL https://tailscale.com/install.sh \| sh && sudo tailscale up`<br>Windows：[tailscale.com/download/windows](https://tailscale.com/download/windows)<br>`winget install --id Tailscale.Tailscale --exact`<br>macOS：[tailscale.com/download/macos](https://tailscale.com/download/macos) 或 `brew install --cask tailscale` | 两台电脑分别在浏览器里登录同一个账号（Google / GitHub / Microsoft）即可自动连通 |
+| **同一 Wi-Fi / 路由器** | **直接局域网（免安装）** | 无需安装任何软件 | 无，直接使用局域网 `192.168.x.x` / `10.x.x.x` IP |
 
-在 **电脑 A（`desktop`）** 上运行：
+> 提示：你也可以直接对 Antigravity 对话里的 AI 说 *“帮我配置跨电脑互联”*，AI 会自动调用 `manage_network(action="inspect")` 检测本机系统和 VPN 状态，缺什么就自动帮装或给出精确一步指引。
+
+### 第 2 步：在对话里一步双向配对（无需手敲命令行，无需重启插件）
+
+1. **在电脑 A 的 Antigravity 对话里说**：
+   > *“帮我开启跨电脑互联，节点名叫 desktop。”*
+   - AI 会调用 `manage_network(action="init", node_name="desktop")`，自动选好 VPN/局域网网卡、热启动监听，并给你一段 `conv-relay-pair:v1:...` 配对码（10 分钟内有效，仅粘贴给自己另一台电脑）。
+
+2. **在电脑 B 的 Antigravity 对话里粘贴这段配对码并说**：
+   > *“帮我配对 `conv-relay-pair:v1:...`”*
+   - 电脑 B 的 AI 会调用 `manage_network(action="pair", pairing_code=...)`，**自动匹配同网段网卡、热启动本机监听、保存电脑 A 并通过一次性票据自动反向注册回电脑 A**，一步完成双向互通与延迟检测！
+
+3. **仅当检测到防火墙拦截入站时**：
+   - 工具会明确提示是哪台电脑的端口被拦截并给出对应命令（Windows 管理员 PowerShell 执行一次 `New-NetFirewallRule` 放行 TCP `19420`，或 Linux 执行 `sudo ufw allow 19420/tcp`），放行后让 AI 再查一次 `list_nodes` 即可看到两台电脑均为 `ONLINE`。
+
+<details>
+<summary>命令行备选方式（<code>scripts/setup-network.mjs</code>）</summary>
+
+如果习惯手动命令行操作，也可以使用随附的零依赖脚本（同样支持配对码）：
+
 ```bash
+# 电脑 A 初始化并输出配对码
 node scripts/setup-network.mjs init --name desktop
-```
-脚本会自动识别 Radmin VPN / Tailscale / 局域网 IP，生成 64 位随机密钥并保存到 `~/.gemini/antigravity/plugin_data/conv-relay/network.json`，同时打印：
-1. 一条 Windows 防火墙放行命令（如入站被拦截，在管理员 PowerShell 运行一次）；
-2. 一条现成的 `add-peer` 配对命令。
 
-在 **电脑 B（`laptop`）** 上同样运行 `init --name laptop`，然后互相执行对方打印的 `add-peer` 命令即可：
-```bash
-# 在 laptop 上执行（把 desktop 加为对端）：
-node scripts/setup-network.mjs add-peer --name desktop --url http://26.0.0.10:19420 --token <desktop-token>
+# 电脑 B 使用配对码添加对端
+node scripts/setup-network.mjs add-peer --code "conv-relay-pair:v1:..."
 
-# 在 desktop 上执行（把 laptop 加为对端）：
-node scripts/setup-network.mjs add-peer --name laptop --url http://26.0.0.11:19420 --token <laptop-token>
+# 查看本机配置与所有对端在线延迟
+node scripts/setup-network.mjs status
 ```
 
-### 第 3 步：生效与验证
-1. 在两台电脑的 Antigravity App **Plugins > Installed** 中把 **Conversation Relay** 关闭再开启一次；
-2. 运行 `node scripts/setup-network.mjs status`（或在对话里问 *“看看有哪些在线节点”*），看到 `ONLINE` 与毫秒延迟即打通！
+</details>
 
 ### 跨电脑对话示例
 - *“看看 `desktop` 上有哪些工作区和对话。”*
@@ -95,11 +108,12 @@ node scripts/setup-network.mjs add-peer --name laptop --url http://26.0.0.11:194
 
 ## MCP 工具清单（`conv-relay_relay`）
 
-全部工具均支持可选 `node` 参数（省略为本机，传入对端节点名如 `"desktop"` 即跨电脑执行）：
+除 `list_nodes` 与本机专用的 `manage_network` 外，全部工具均支持可选 `node` 参数（省略为本机，传入对端节点名如 `"desktop"` 即跨电脑执行）：
 
 | 工具名 | 作用 |
 | :--- | :--- |
 | `list_nodes` | 列出本机与已配对远端电脑的实时在线状态和延迟 |
+| `manage_network` | 本机专用跨机配网与配对管理（体检环境、热启动监听、生成一次性双向配对码、一键配对、移除节点、停用监听） |
 | `list_projects` | 列出全部真实 Antigravity 工作区项目及关联文件夹 |
 | `list_conversations` | 列出活跃对话（支持 `project_name`、`query` 过滤与当前对话标记） |
 | `list_models` | 查看 22 个已验证具体官方模型及历史自动发现模型 |
@@ -128,7 +142,7 @@ flowchart LR
 
 ## 测试与验证
 
-本仓库自带零依赖自动化测试套件（覆盖单机工具、模型校验、加密传输、双节点跨机联调、权限隔离、Hook 注入、MCP 协议与脱敏扫描）：
+本仓库自带零依赖自动化测试套件（覆盖单机工具、模型校验、配对码与加密传输、热启停与一步双向配对、权限隔离、Hook 注入、MCP 协议与脱敏扫描）：
 
 ```bash
 npm test

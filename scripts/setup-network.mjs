@@ -3,6 +3,9 @@ import crypto from 'node:crypto';
 import os from 'node:os';
 import {
   DEFAULT_PEER_PORT,
+  decodePairingCode,
+  encodePairingCode,
+  getFirewallCommand,
   isPrivateOrVpnIp,
   listLocalNetworkCandidates,
   loadNetworkConfig,
@@ -35,11 +38,12 @@ function printHelp() {
 Conversation Relay - Multi-Machine Direct Peer Setup (LAN / Radmin VPN / Tailscale / ZeroTier)
 
 Commands:
-  init       Initialize this machine's peer listener & generate a pairing command
+  init       Initialize this machine's peer listener & generate a pairing code + CLI command
              Options: --name <node> --host <private_or_vpn_ip> --port <19420> --readonly --rotate-token
 
-  add-peer   Register a remote peer machine
-             Options: --name <peer_name> --url <http://ip:port> --token <token> [--description "..."]
+  add-peer   Register a remote peer machine (via pairing code or manual URL/token)
+             Options: --code <conv-relay-pair:v1:...> [--name <override_name>]
+                      OR --name <peer_name> --url <http://ip:port> --token <token> [--description "..."]
 
   remove-peer  Remove a remote peer machine
              Options: --name <peer_name>
@@ -96,6 +100,13 @@ async function main() {
 
     saveNetworkConfig(next, cfgPath);
 
+    const pairingCode = encodePairingCode({
+      node_name: nodeName,
+      url: `http://${chosenHost}:${port}`,
+      token,
+    });
+    const fw = getFirewallCommand(port, process.platform);
+
     console.log('Detected local private/VPN interfaces:');
     for (const c of candidates) {
       const mark = c.ip === chosenHost ? ' * (selected)' : '';
@@ -103,24 +114,29 @@ async function main() {
     }
     console.log(`\nSaved network config to: ${cfgPath}`);
     console.log(`Node: ${nodeName} | Listen: http://${chosenHost}:${port} | Remote write: ${next.allow_remote_write}`);
-    console.log('\n[Step 1] If Windows Firewall blocks inbound LAN/VPN traffic, run once in an elevated PowerShell:');
-    console.log(
-      `  New-NetFirewallRule -DisplayName "Antigravity Conv-Relay Peer" -Direction Inbound -Protocol TCP -LocalPort ${port} -Action Allow`,
-    );
-    console.log('\n[Step 2] Run this pairing command on your OTHER computer to add this node:');
-    console.log(
-      `  node scripts/setup-network.mjs add-peer --name ${nodeName} --url http://${chosenHost}:${port} --token ${token}`,
-    );
-    console.log('\n[Step 3] Toggle Conversation Relay off/on in Antigravity App -> Plugins > Installed to start the peer listener.');
+    if (fw.command) {
+      console.log(`\n[Step 1] If firewall blocks inbound traffic, run once:\n  ${fw.command}`);
+    }
+    console.log('\n[Step 2] Copy this pairing code (contains secret token — share only with your own machine):');
+    console.log(`  ${pairingCode}`);
+    console.log('\nPaste it directly into Antigravity chat on your OTHER computer ("帮我配对 <pairing_code>"), or run:');
+    console.log(`  node scripts/setup-network.mjs add-peer --code "${pairingCode}"`);
+    console.log('\nNote: When configuring directly via Antigravity AI (manage_network), changes hot-reload immediately without restarting the plugin.');
     return;
   }
 
   if (cmd === 'add-peer') {
-    const peerName = normalizeNodeName(flags.name);
-    const url = String(flags.url || '').trim().replace(/\/+$/, '');
-    const token = String(flags.token || '').trim();
+    let peerName = normalizeNodeName(flags.name);
+    let url = String(flags.url || '').trim().replace(/\/+$/, '');
+    let token = String(flags.token || '').trim();
+    if (flags.code) {
+      const decoded = decodePairingCode(flags.code);
+      peerName = peerName || decoded.node_name;
+      url = url || decoded.url;
+      token = token || decoded.token;
+    }
     if (!peerName || !url || !token) {
-      console.error('Usage: node scripts/setup-network.mjs add-peer --name <peer_name> --url http://<ip>:<port> --token <token>');
+      console.error('Usage: node scripts/setup-network.mjs add-peer --code <pairing_code> OR --name <peer_name> --url http://<ip>:<port> --token <token>');
       process.exit(1);
     }
     const next = {

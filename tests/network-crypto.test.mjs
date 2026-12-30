@@ -1,12 +1,19 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  PAIRING_CODE_PREFIX,
   classifyNetworkAddress,
+  decodePairingCode,
   decryptPayload,
+  encodePairingCode,
   encryptPayload,
+  getFirewallCommand,
+  getRecommendedVpnGuide,
+  isLocalVirtualAdapter,
   isPrivateOrVpnIp,
   normalizeNodeName,
   parseTargetReference,
+  selectBestLocalCandidate,
   validatePeerBindConfig,
   verifyBearerToken,
 } from '../plugin/scripts/network.mjs';
@@ -25,11 +32,70 @@ test('isPrivateOrVpnIp allows LAN/VPN ranges and rejects public/wildcard binds',
   assert.equal(isPrivateOrVpnIp('1.1.1.1'), false);
 });
 
-test('classifyNetworkAddress identifies Radmin VPN, Tailscale, ZeroTier, LAN', () => {
+test('classifyNetworkAddress identifies VPNs, LAN, and filters local-only virtual/proxy adapters', () => {
   assert.equal(classifyNetworkAddress('Radmin VPN', '26.1.2.3'), 'Radmin VPN');
   assert.equal(classifyNetworkAddress('Tailscale', '100.64.1.2'), 'Tailscale / CGNAT');
   assert.equal(classifyNetworkAddress('ZeroTier One', '10.147.17.5'), 'ZeroTier');
   assert.equal(classifyNetworkAddress('Wi-Fi', '192.168.1.10'), 'LAN');
+
+  // Local-only virtual / proxy adapters must be classified as Virtual/Proxy
+  assert.equal(isLocalVirtualAdapter('vEthernet (WSL)', '172.26.224.1'), true);
+  assert.equal(classifyNetworkAddress('vEthernet (WSL)', '172.26.224.1'), 'Virtual/Proxy');
+  assert.equal(classifyNetworkAddress('Mihomo', '198.18.0.1'), 'Virtual/Proxy');
+  assert.equal(classifyNetworkAddress('docker0', '172.17.0.1'), 'Virtual/Proxy');
+});
+
+test('selectBestLocalCandidate matches remote peer network kind and LAN subnet', () => {
+  const candidates = [
+    { interface: 'Radmin VPN', ip: '26.10.0.2', kind: 'Radmin VPN' },
+    { interface: 'Tailscale', ip: '100.80.1.2', kind: 'Tailscale / CGNAT' },
+    { interface: 'Ethernet', ip: '192.168.50.12', kind: 'LAN' },
+    { interface: 'Wi-Fi', ip: '192.168.1.20', kind: 'LAN' },
+  ];
+
+  assert.equal(selectBestLocalCandidate(candidates, 'http://26.10.0.99:19420').ip, '26.10.0.2');
+  assert.equal(selectBestLocalCandidate(candidates, 'http://100.99.2.3:19420').ip, '100.80.1.2');
+  assert.equal(selectBestLocalCandidate(candidates, 'http://192.168.1.55:19420').ip, '192.168.1.20');
+  assert.equal(selectBestLocalCandidate(candidates, 'http://127.0.0.1:19420').ip, '127.0.0.1');
+  assert.equal(selectBestLocalCandidate(candidates).ip, '26.10.0.2');
+});
+
+test('pairing code encodes, decodes (even with backticks), and rejects invalid payloads', () => {
+  const token = 'c3'.repeat(32);
+  const code = encodePairingCode({
+    node_name: 'My Desktop',
+    url: 'http://26.0.0.10:19420/',
+    token,
+    pair_secret: 'one-time-secret-xyz',
+  });
+  assert.ok(code.startsWith(PAIRING_CODE_PREFIX));
+
+  const decoded = decodePairingCode(` \`${code}\` \n`);
+  assert.equal(decoded.node_name, 'my-desktop');
+  assert.equal(decoded.url, 'http://26.0.0.10:19420');
+  assert.equal(decoded.host, '26.0.0.10');
+  assert.equal(decoded.token, token);
+  assert.equal(decoded.pair_secret, 'one-time-secret-xyz');
+
+  assert.throws(() => decodePairingCode('not-a-pairing-code'));
+  assert.throws(() => decodePairingCode(`${PAIRING_CODE_PREFIX}!!!bad-base64!!!`));
+});
+
+test('OS-specific VPN and firewall guides cover Windows, Linux, and macOS cleanly', () => {
+  const winGuide = getRecommendedVpnGuide('win32');
+  assert.equal(winGuide.primary.name, 'Radmin VPN');
+  assert.match(winGuide.primary.official_url, /radmin-vpn\.com/);
+  assert.match(winGuide.primary.install_command, /Famatech\.RadminVPN/);
+
+  const linuxGuide = getRecommendedVpnGuide('linux');
+  assert.equal(linuxGuide.primary.name, 'Tailscale');
+  assert.match(linuxGuide.primary.install_command, /tailscale\.com\/install\.sh/);
+
+  const macGuide = getRecommendedVpnGuide('darwin');
+  assert.equal(macGuide.primary.name, 'Tailscale');
+
+  assert.match(getFirewallCommand(19420, 'win32').command, /New-NetFirewallRule.*19420/);
+  assert.match(getFirewallCommand(19420, 'linux').command, /ufw allow 19420\/tcp/);
 });
 
 test('AES-256-GCM payload encryption round-trips and rejects wrong token or tampering', () => {

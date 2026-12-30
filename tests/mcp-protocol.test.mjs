@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const mcpScript = path.resolve(__dirname, '../plugin/scripts/mcp-server.mjs');
 
-test('MCP stdio server responds to initialize, ping, tools/list (10 tools), and offline errors cleanly', async () => {
+test('MCP stdio server responds to initialize, ping, tools/list (11 tools), and offline errors cleanly', async () => {
   const emptyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'conv-relay-mcp-test-'));
   const proc = spawn('node', [mcpScript], {
     env: { ...process.env, PLUGIN_DATA: emptyDir, ANTIGRAVITY_EXECUTABLE_DATA_DIR: emptyDir },
@@ -52,9 +52,10 @@ test('MCP stdio server responds to initialize, ping, tools/list (10 tools), and 
 
     const listed = await request(3, 'tools/list');
     const names = listed.result.tools.map((t) => t.name);
-    assert.equal(names.length, 10);
+    assert.equal(names.length, 11);
     for (const expected of [
       'list_nodes',
+      'manage_network',
       'list_projects',
       'list_conversations',
       'list_models',
@@ -68,9 +69,11 @@ test('MCP stdio server responds to initialize, ping, tools/list (10 tools), and 
       assert.ok(names.includes(expected), `missing MCP tool: ${expected}`);
     }
 
-    // All tools except list_nodes expose optional `node` property
+    // All conversation tools expose optional `node`, while local-only manage_network & list_nodes do not
     for (const t of listed.result.tools) {
-      if (t.name !== 'list_nodes') {
+      if (t.name === 'list_nodes' || t.name === 'manage_network') {
+        assert.equal(t.inputSchema.properties.node, undefined, `local-only tool ${t.name} must not expose node param`);
+      } else {
         assert.ok(t.inputSchema.properties.node, `tool ${t.name} missing optional node param`);
       }
     }

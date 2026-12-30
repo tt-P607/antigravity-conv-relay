@@ -29,18 +29,27 @@ import {
   resolveModelInput,
 } from './model-registry.mjs';
 import {
+  DEFAULT_PEER_PORT,
   ENCRYPTED_HEADER,
   NODE_HEADER,
   PROTOCOL_HEADER,
   PROTOCOL_VERSION,
   callRemotePeer,
+  decodePairingCode,
   decryptPayload,
+  encodePairingCode,
   encryptPayload,
+  getFirewallCommand,
+  inspectLocalEnvironment,
+  isPrivateOrVpnIp,
+  listLocalNetworkCandidates,
   loadNetworkConfig,
   normalizeNodeName,
   parseTargetReference,
   probeRemotePeer,
   resolveNetworkConfigPath,
+  saveNetworkConfig,
+  selectBestLocalCandidate,
   validatePeerBindConfig,
   verifyBearerToken,
 } from './network.mjs';
@@ -49,6 +58,7 @@ const execFileAsync = promisify(execFile);
 
 const WRITE_ROUTES = new Set(['/api/messages/send', '/api/conversations/create']);
 const MAX_BODY_BYTES = 1024 * 1024;
+const PAIR_TICKET_TTL_MS = 10 * 60 * 1000;
 const PINGPONG_WINDOW_MS = 30 * 60 * 1000;
 const STALE_PENDING_MS = 10 * 60 * 1000;
 const METADATA_CACHE_TTL_MS = 60_000;
@@ -78,10 +88,17 @@ export async function createDispatcherApp(options = {}) {
   ensureDirSync(pluginDataDir);
 
   let netCfg = loadNetworkConfig(networkConfigPath);
+  let peerServer = null;
+  let actualPeerPort = 0;
+  let activePeerBindHost = '';
+  let activePeerRequestedPort = -1;
+  let lastPeerBindError = '';
+  let activePairTicket = null; // { secret, expires_at }
+  let peerSyncChain = Promise.resolve();
   const bridgeToken = crypto.randomBytes(32).toString('hex');
 
   function getActiveSecrets() {
-    const secrets = [csrfToken, bridgeToken, netCfg.token];
+    const secrets = [csrfToken, bridgeToken, netCfg.token, activePairTicket?.secret];
     for (const p of Object.values(netCfg.peers || {})) {
       if (p?.token) secrets.push(p.token);
     }
@@ -715,6 +732,667 @@ export async function createDispatcherApp(options = {}) {
     return peer;
   }
 
+  function serializePeersMap(peersObj) {
+    const out = {};
+    for (const [k, v] of Object.entries(peersObj || {})) {
+      const pname = normalizeNodeName(k);
+      if (!pname || !v?.url || !v?.token) continue;
+      out[pname] = {
+        url: String(v.url).trim().replace(/\/+$/, ''),
+        token: String(v.token).trim(),
+        ...(v.description ? { description: String(v.description).trim() } : {}),
+      };
+    }
+    return out;
+  }
+
+  function buildPersistableConfig(cfg, overrides = {}) {
+    return {
+      enabled: overrides.enabled !== undefined ? Boolean(overrides.enabled) : Boolean(cfg.enabled),
+      node_name: normalizeNodeName(overrides.node_name ?? cfg.node_name ?? os.hostname()) || 'node-1',
+      listen_host: String(overrides.listen_host !== undefined ? overrides.listen_host : cfg.listen_host || '').trim(),
+      listen_port:
+        overrides.listen_port !== undefined
+          ? overrides.listen_port
+          : (Number.isInteger(cfg.listen_port) ? cfg.listen_port : DEFAULT_PEER_PORT),
+      token: String(overrides.token !== undefined ? overrides.token : cfg.token || '').trim(),
+      allow_public_bind:
+        overrides.allow_public_bind !== undefined
+          ? Boolean(overrides.allow_public_bind)
+          : Boolean(cfg.allow_public_bind),
+      allow_remote_write:
+        overrides.allow_remote_write !== undefined
+          ? Boolean(overrides.allow_remote_write)
+          : cfg.allow_remote_write !== false,
+      allowed_peers: Array.isArray(overrides.allowed_peers)
+        ? Array.from(new Set(overrides.allowed_peers.map(normalizeNodeName).filter(Boolean)))
+        : [...(cfg.allowed_peers || [])],
+      peers: overrides.peers !== undefined ? serializePeersMap(overrides.peers) : serializePeersMap(cfg.peers),
+    };
+  }
+
+  function issuePairTicket() {
+    const secret = crypto.randomBytes(24).toString('base64url');
+    const expiresAt = Date.now() + PAIR_TICKET_TTL_MS;
+    activePairTicket = { secret, expires_at: expiresAt };
+    return activePairTicket;
+  }
+
+  function verifyAndConsumePairTicket(candidateSecret) {
+    if (!activePairTicket || !candidateSecret) return false;
+    if (Date.now() > activePairTicket.expires_at) {
+      activePairTicket = null;
+      return false;
+    }
+    const a = Buffer.from(String(candidateSecret));
+    const b = Buffer.from(activePairTicket.secret);
+    const matched = a.length === b.length && crypto.timingSafeEqual(a, b);
+    if (matched) {
+      activePairTicket = null;
+    }
+    return matched;
+  }
+
+  function createPeerHttpServer() {
+    return http.createServer(async (req, res) => {
+      const currentNet = refreshNetworkConfig();
+      const shouldEncryptResponse = req.headers[ENCRYPTED_HEADER] === '1';
+      const replyToken = shouldEncryptResponse ? currentNet.token : '';
+      try {
+        if (!currentNet.enabled || !verifyBearerToken(req.headers.authorization, currentNet.token)) {
+          return sendJson(res, 401, { error: 'unauthorized' });
+        }
+
+        const callerPeerNode = normalizeNodeName(req.headers[NODE_HEADER] || '');
+        const isOneTimePairHandshake = req.method === 'POST' && req.url === '/api/network/complete-pair';
+        if (
+          !isOneTimePairHandshake &&
+          currentNet.allowed_peers.length > 0 &&
+          !currentNet.allowed_peers.includes(callerPeerNode)
+        ) {
+          return sendJson(
+            res,
+            403,
+            { error: `peer_not_allowed: 节点 "${callerPeerNode || '(unknown)'}" 不在 allowed_peers 白名单中` },
+            replyToken,
+          );
+        }
+
+        if (req.method === 'GET' && req.url === '/health') {
+          return sendJson(
+            res,
+            200,
+            {
+              ok: true,
+              node_name: currentNet.node_name,
+              platform: process.platform,
+              allow_remote_write: currentNet.allow_remote_write,
+            },
+            replyToken,
+          );
+        }
+
+        if (req.method !== 'POST') {
+          return sendJson(res, 405, { error: 'method_not_allowed' }, replyToken);
+        }
+
+        if (WRITE_ROUTES.has(req.url) && !currentNet.allow_remote_write) {
+          return sendJson(
+            res,
+            403,
+            { error: `remote_write_disabled: 节点 "${currentNet.node_name}" 当前配置为只读模式（allow_remote_write=false）` },
+            replyToken,
+          );
+        }
+
+        const raw = await readRawBody(req);
+        let body = {};
+        if (raw) {
+          if (req.headers[ENCRYPTED_HEADER] === '1') {
+            body = decryptPayload(raw, currentNet.token);
+          } else {
+            try {
+              body = JSON.parse(raw);
+            } catch {
+              return sendJson(res, 400, { error: 'invalid JSON body' }, replyToken);
+            }
+          }
+        }
+
+        const result = await dispatchRoute(req.url, body, true, callerPeerNode);
+        return sendJson(res, 200, result, replyToken);
+      } catch (err) {
+        return sendJson(res, err?.statusCode || 400, { error: sanitize(err?.message || String(err)) }, replyToken);
+      }
+    });
+  }
+
+  function closePeerServerInstance(srv) {
+    if (!srv) return Promise.resolve();
+    return new Promise((resolve) => {
+      try {
+        srv.close(() => resolve());
+      } catch {
+        resolve();
+      }
+    });
+  }
+
+  function syncPeerListener() {
+    const run = async () => {
+      const current = refreshNetworkConfig();
+      const bindCheck = validatePeerBindConfig(current);
+
+      if (!bindCheck.shouldListen) {
+        lastPeerBindError = bindCheck.error || '';
+        if (bindCheck.error) logErr(bindCheck.error);
+        if (peerServer) {
+          const old = peerServer;
+          peerServer = null;
+          actualPeerPort = 0;
+          activePeerBindHost = '';
+          activePeerRequestedPort = -1;
+          await closePeerServerInstance(old);
+          log('peer listener stopped');
+        }
+        return { listening: false, reason: bindCheck.reason || '', error: lastPeerBindError };
+      }
+
+      if (
+        peerServer &&
+        activePeerBindHost === current.listen_host &&
+        activePeerRequestedPort === current.listen_port
+      ) {
+        lastPeerBindError = '';
+        return {
+          listening: true,
+          host: activePeerBindHost,
+          port: actualPeerPort,
+          url: `http://${activePeerBindHost}:${actualPeerPort}`,
+        };
+      }
+
+      if (peerServer) {
+        const old = peerServer;
+        peerServer = null;
+        actualPeerPort = 0;
+        activePeerBindHost = '';
+        activePeerRequestedPort = -1;
+        await closePeerServerInstance(old);
+      }
+
+      const nextServer = createPeerHttpServer();
+      try {
+        await new Promise((resolve, reject) => {
+          nextServer.once('error', reject);
+          nextServer.listen(current.listen_port, current.listen_host, resolve);
+        });
+        peerServer = nextServer;
+        actualPeerPort = nextServer.address().port;
+        activePeerBindHost = current.listen_host;
+        activePeerRequestedPort = current.listen_port;
+        lastPeerBindError = '';
+        log(
+          `peer listener active on http://${current.listen_host}:${actualPeerPort} ` +
+          `(node=${current.node_name}, remote_write=${current.allow_remote_write})`,
+        );
+        return {
+          listening: true,
+          host: activePeerBindHost,
+          port: actualPeerPort,
+          url: `http://${activePeerBindHost}:${actualPeerPort}`,
+        };
+      } catch (err) {
+        lastPeerBindError = sanitize(`failed to bind peer listener on ${current.listen_host}:${current.listen_port}: ${err.message}`);
+        logErr(lastPeerBindError);
+        await closePeerServerInstance(nextServer);
+        peerServer = null;
+        actualPeerPort = 0;
+        activePeerBindHost = '';
+        activePeerRequestedPort = -1;
+        return { listening: false, error: lastPeerBindError };
+      }
+    };
+
+    peerSyncChain = peerSyncChain.then(run, run);
+    return peerSyncChain;
+  }
+
+  async function handleCompletePair(body, isFromPeerSocket) {
+    if (!isFromPeerSocket) {
+      const err = new Error('complete_pair_peer_only: 该接口仅用于跨机自动反向配对握手');
+      err.statusCode = 400;
+      throw err;
+    }
+
+    const pairSecret = String(body.pair_secret || '').trim();
+    if (!verifyAndConsumePairTicket(pairSecret)) {
+      const err = new Error('invalid_or_expired_pair_ticket: 一次性配对票据无效或已过期，请使用手动配对码完成反向配对');
+      err.statusCode = 403;
+      throw err;
+    }
+
+    const current = refreshNetworkConfig();
+    const peerName = normalizeNodeName(body.peer_name);
+    const peerUrl = String(body.peer_url || '').trim().replace(/\/+$/, '');
+    const peerToken = String(body.peer_token || '').trim();
+    const description = String(body.description || '').trim();
+
+    if (!peerName || !peerUrl || peerToken.length < 16) {
+      throw new Error('invalid_reverse_pair_payload: 缺少有效的对端节点名、URL 或密钥');
+    }
+    if (peerName === current.node_name) {
+      throw new Error(`duplicate_node_name: 两台电脑节点名均为 "${peerName}"，请在发起端通过 node_name 指定不同名称`);
+    }
+
+    let parsedUrl;
+    try {
+      parsedUrl = new URL(peerUrl);
+    } catch {
+      throw new Error('invalid_peer_url: 对端 URL 格式无效');
+    }
+    if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
+      throw new Error('invalid_peer_url: 对端 URL 必须为 http:// 或 https://');
+    }
+    if (!current.allow_public_bind && !isPrivateOrVpnIp(parsedUrl.hostname)) {
+      throw new Error(`refused_public_peer: 拒绝自动注册非私网/VPN 地址 "${parsedUrl.hostname}"`);
+    }
+
+    const peers = serializePeersMap(current.peers);
+    peers[peerName] = {
+      url: peerUrl,
+      token: peerToken,
+      ...(description ? { description } : {}),
+    };
+    const nextAllowed =
+      current.allowed_peers.length > 0 && !current.allowed_peers.includes(peerName)
+        ? [...current.allowed_peers, peerName]
+        : current.allowed_peers;
+
+    const updated = buildPersistableConfig(current, { peers, allowed_peers: nextAllowed });
+    saveNetworkConfig(updated, networkConfigPath);
+    refreshNetworkConfig();
+
+    const reverseProbe = await probeRemotePeer(
+      { name: peerName, transport: 'direct', url: peerUrl, token: peerToken, description },
+      updated.node_name,
+    );
+    log(`auto-paired remote peer "${peerName}" (${peerUrl}) reverse_online=${reverseProbe.online}`);
+
+    return {
+      paired: true,
+      remote_node_name: updated.node_name,
+      registered_peer: peerName,
+      reverse_probe: reverseProbe,
+    };
+  }
+
+  async function handleManageNetwork(body, isFromPeerSocket) {
+    if (isFromPeerSocket) {
+      const err = new Error('local_only_operation: 远端电脑无权修改本机网络与配对配置');
+      err.statusCode = 403;
+      throw err;
+    }
+
+    const action = String(body.action || 'inspect').trim().toLowerCase();
+    const current = refreshNetworkConfig();
+    const env = inspectLocalEnvironment(process.platform);
+
+    if (action === 'inspect') {
+      const peerNames = Object.keys(current.peers || {});
+      const isListening = Boolean(peerServer && actualPeerPort > 0);
+      let nextStep = '';
+      if (!env.best_candidate) {
+        nextStep = '未检测到可用的局域网或 VPN IPv4 网卡，请先按 recommended_vpn_guide 引导用户安装并连接虚拟局域网。';
+      } else if (!isListening) {
+        nextStep = env.has_vpn_connected
+          ? `已检测到 ${env.best_candidate.kind} (${env.best_candidate.ip})，可直接调用 manage_network(action="init") 立即热启动监听并生成一次性配对码。`
+          : `当前仅检测到局域网网卡 (${env.best_candidate.ip})，未检测到 VPN 连接。若两台电脑在同一 Wi-Fi/路由器下可直接 init；若跨网络使用，请先按 recommended_vpn_guide 引导用户安装 VPN。`;
+      } else if (peerNames.length === 0) {
+        nextStep = '本机监听已就绪但尚未配对任何远端电脑；可调用 manage_network(action="create_pairing_code") 生成配对码粘贴到另一台电脑，或直接调用 manage_network(action="pair", pairing_code=...)。';
+      } else {
+        nextStep = `跨机监听运行中且已配对 ${peerNames.length} 台电脑（${peerNames.join('、')}），可调用 list_nodes 探测实时在线状态。`;
+      }
+
+      return {
+        action: 'inspect',
+        environment: env,
+        network_config: {
+          configured: current.configured,
+          enabled: current.enabled,
+          config_path: current.config_path,
+          node_name: current.node_name,
+          listen_host: current.listen_host,
+          listen_port: current.listen_port,
+          allow_remote_write: current.allow_remote_write,
+          allowed_peers: current.allowed_peers,
+          peer_count: peerNames.length,
+          peer_names: peerNames,
+          peer_listening: isListening,
+          peer_url: isListening ? `http://${activePeerBindHost}:${actualPeerPort}` : '',
+          last_bind_error: lastPeerBindError,
+        },
+        next_step: nextStep,
+      };
+    }
+
+    if (action === 'init' || action === 'create_pairing_code') {
+      const requestedHost = String(body.listen_host || '').trim();
+      const existingHostStillActive =
+        current.listen_host &&
+        (current.listen_host === '127.0.0.1' ||
+          current.listen_host === '::1' ||
+          env.candidates.some((c) => c.ip === current.listen_host));
+      const existingValidHost =
+        existingHostStillActive && (current.allow_public_bind || isPrivateOrVpnIp(current.listen_host))
+          ? current.listen_host
+          : '';
+      const chosenHost = requestedHost || existingValidHost || env.best_candidate?.ip || '';
+
+      if (!chosenHost) {
+        return {
+          action,
+          ok: false,
+          error: 'no_private_or_vpn_ip: 未检测到可用的局域网或 VPN IPv4 地址，请先安装并连接 VPN 或手动提供 listen_host。',
+          environment: env,
+        };
+      }
+
+      const allowPublicBind = Boolean(body.allow_public_bind ?? current.allow_public_bind);
+      if (!allowPublicBind && !isPrivateOrVpnIp(chosenHost)) {
+        throw new Error(
+          `refused_public_bind: listen_host "${chosenHost}" 不是私网或 VPN IP（请使用 Radmin VPN 26.x.x.x、Tailscale 100.x.x.x 或局域网 192.168.x.x）。`,
+        );
+      }
+
+      const nodeName = normalizeNodeName(body.node_name || current.node_name || env.default_node_name) || 'node-1';
+      const parsedPort =
+        body.listen_port !== undefined && body.listen_port !== null
+          ? Number.parseInt(String(body.listen_port), 10)
+          : (Number.isInteger(current.listen_port) ? current.listen_port : DEFAULT_PEER_PORT);
+      if (!Number.isInteger(parsedPort) || parsedPort < 0 || parsedPort > 65535) {
+        throw new Error('invalid_listen_port: listen_port 必须是 0–65535 之间的整数');
+      }
+
+      const shouldRotate = Boolean(body.rotate_token) || !current.token || current.token.length < 16;
+      const token = shouldRotate ? crypto.randomBytes(32).toString('hex') : current.token;
+
+      const updated = buildPersistableConfig(current, {
+        enabled: true,
+        node_name: nodeName,
+        listen_host: chosenHost,
+        listen_port: parsedPort,
+        token,
+        allow_public_bind: allowPublicBind,
+        allow_remote_write:
+          body.allow_remote_write !== undefined ? Boolean(body.allow_remote_write) : current.allow_remote_write,
+      });
+
+      saveNetworkConfig(updated, networkConfigPath);
+      const bindRes = await syncPeerListener();
+      if (!bindRes.listening) {
+        throw new Error(bindRes.error || 'failed_to_start_peer_listener');
+      }
+
+      const ticket = issuePairTicket();
+      const listenUrl = `http://${chosenHost}:${actualPeerPort}`;
+      const pairingCode = encodePairingCode({
+        node_name: nodeName,
+        url: listenUrl,
+        token,
+        pair_secret: ticket.secret,
+      });
+      const selectedInterface = env.candidates.find((c) => c.ip === chosenHost) || null;
+
+      return {
+        action,
+        ok: true,
+        hot_reloaded: true,
+        node_name: nodeName,
+        listen_host: chosenHost,
+        listen_port: actualPeerPort,
+        listen_url: listenUrl,
+        selected_interface: selectedInterface,
+        allow_remote_write: updated.allow_remote_write,
+        config_path: networkConfigPath,
+        pairing_code: pairingCode,
+        pairing_ticket_expires_in_seconds: Math.round(PAIR_TICKET_TTL_MS / 1000),
+        firewall: getFirewallCommand(actualPeerPort, process.platform),
+        security_note: '配对码包含本机访问密钥与 10 分钟一次性双向配对票据，请仅粘贴给你自己的另一台电脑，切勿发到公开群聊或代码仓库。',
+        next_step: '将 pairing_code 复制粘贴到另一台电脑的 Antigravity 对话中并发送“帮我配对 <配对码>”，对方 AI 会一步自动完成双向配对与连通性检测。',
+      };
+    }
+
+    if (action === 'pair') {
+      let peerName = normalizeNodeName(body.peer_name);
+      let peerUrl = String(body.peer_url || '').trim().replace(/\/+$/, '');
+      let peerToken = String(body.peer_token || '').trim();
+      let pairSecret = '';
+
+      if (body.pairing_code) {
+        const decoded = decodePairingCode(body.pairing_code);
+        peerName = peerName || decoded.node_name;
+        peerUrl = decoded.url;
+        peerToken = decoded.token;
+        pairSecret = decoded.pair_secret;
+      }
+
+      if (!peerName || !peerUrl || peerToken.length < 16) {
+        throw new Error('missing_peer_info: 请提供 pairing_code，或同时提供 peer_name、peer_url 和 peer_token（至少 16 位）');
+      }
+
+      let parsedPeerUrl;
+      try {
+        parsedPeerUrl = new URL(peerUrl);
+      } catch {
+        throw new Error('invalid_peer_url: peer_url 格式无效');
+      }
+      if (parsedPeerUrl.protocol !== 'http:' && parsedPeerUrl.protocol !== 'https:') {
+        throw new Error('invalid_peer_url: peer_url 必须为 http:// 或 https://');
+      }
+
+      const description = String(body.description || '').trim();
+      let selfNodeName = normalizeNodeName(body.node_name || current.node_name || env.default_node_name) || 'node-1';
+      if (selfNodeName === peerName) {
+        if (!current.configured || !current.enabled) {
+          selfNodeName = normalizeNodeName(`${selfNodeName}-2`) || 'node-2';
+        } else {
+          throw new Error(
+            `duplicate_node_name: 本机节点名与对端均为 "${peerName}"，请在调用 pair 时传入不同的 peer_name 别名（例如 peer_name: "${peerName}-remote"）。`,
+          );
+        }
+      }
+
+      const peers = serializePeersMap(current.peers);
+      peers[peerName] = {
+        url: peerUrl,
+        token: peerToken,
+        ...(description ? { description } : {}),
+      };
+
+      let autoInitialized = false;
+      let localListening = Boolean(peerServer && actualPeerPort > 0);
+      let nextListenHost = current.listen_host;
+      let nextListenPort = Number.isInteger(current.listen_port) ? current.listen_port : DEFAULT_PEER_PORT;
+      let nextToken = current.token && current.token.length >= 16 ? current.token : crypto.randomBytes(32).toString('hex');
+      let nextEnabled = current.enabled;
+      let localBindError = '';
+
+      if (!localListening) {
+        const requestedHost = String(body.listen_host || '').trim();
+        const matchedCand = selectBestLocalCandidate(env.candidates, peerUrl);
+        const existingHostStillActive =
+          current.listen_host &&
+          (current.listen_host === '127.0.0.1' ||
+            current.listen_host === '::1' ||
+            env.candidates.some((c) => c.ip === current.listen_host));
+        const existingValidHost =
+          existingHostStillActive && (current.allow_public_bind || isPrivateOrVpnIp(current.listen_host))
+            ? current.listen_host
+            : '';
+        const chosenHost = requestedHost || matchedCand?.ip || existingValidHost || '';
+
+        if (chosenHost) {
+          nextListenHost = chosenHost;
+          if (body.listen_port !== undefined && body.listen_port !== null) {
+            const p = Number.parseInt(String(body.listen_port), 10);
+            if (!Number.isInteger(p) || p < 0 || p > 65535) {
+              throw new Error('invalid_listen_port: listen_port 必须是 0–65535 之间的整数');
+            }
+            nextListenPort = p;
+          }
+          nextEnabled = true;
+          autoInitialized = true;
+        }
+      }
+
+      const updated = buildPersistableConfig(current, {
+        enabled: nextEnabled,
+        node_name: selfNodeName,
+        listen_host: nextListenHost,
+        listen_port: nextListenPort,
+        token: nextToken,
+        allow_remote_write:
+          body.allow_remote_write !== undefined ? Boolean(body.allow_remote_write) : current.allow_remote_write,
+        peers,
+      });
+      saveNetworkConfig(updated, networkConfigPath);
+
+      if (nextEnabled) {
+        const bindRes = await syncPeerListener();
+        localListening = bindRes.listening;
+        localBindError = bindRes.error || '';
+      } else {
+        refreshNetworkConfig();
+      }
+
+      const forwardProbe = await probeRemotePeer(
+        { name: peerName, transport: 'direct', url: peerUrl, token: peerToken, description },
+        updated.node_name,
+      );
+
+      let reverseRegistered = false;
+      let reverseProbe = null;
+      let reverseError = '';
+      if (forwardProbe.online && pairSecret && localListening && actualPeerPort > 0) {
+        try {
+          const selfUrl = `http://${activePeerBindHost}:${actualPeerPort}`;
+          const reverseRes = await callRemotePeer(
+            { name: peerName, transport: 'direct', url: peerUrl, token: peerToken, timeout_ms: 12000 },
+            '/api/network/complete-pair',
+            {
+              pair_secret: pairSecret,
+              peer_name: updated.node_name,
+              peer_url: selfUrl,
+              peer_token: updated.token,
+              description: String(body.self_description || '').trim(),
+            },
+            { callerNode: updated.node_name, timeoutMs: 12000 },
+          );
+          reverseRegistered = Boolean(reverseRes?.paired);
+          reverseProbe = reverseRes?.reverse_probe || null;
+        } catch (err) {
+          reverseError = sanitize(err?.message || String(err));
+        }
+      }
+
+      const bidirectionalCompleted = Boolean(forwardProbe.online && reverseRegistered && reverseProbe?.online);
+
+      let selfPairingCode = '';
+      if (!bidirectionalCompleted && localListening && actualPeerPort > 0) {
+        const ticket = issuePairTicket();
+        selfPairingCode = encodePairingCode({
+          node_name: updated.node_name,
+          url: `http://${activePeerBindHost}:${actualPeerPort}`,
+          token: updated.token,
+          pair_secret: ticket.secret,
+        });
+      }
+
+      const firewallHints = [];
+      if (!forwardProbe.online) {
+        firewallHints.push({
+          side: 'remote',
+          node: peerName,
+          reason: forwardProbe.error,
+          hint: `本机无法连到对端 "${peerName}" (${peerUrl})，原因：${forwardProbe.error}。请确认两台电脑在同一个虚拟局域网/Wi-Fi 下，且对端电脑防火墙已放行 TCP 端口。`,
+        });
+      }
+      if (reverseRegistered && reverseProbe && !reverseProbe.online) {
+        firewallHints.push({
+          side: 'local',
+          node: updated.node_name,
+          reason: reverseProbe.error,
+          firewall: getFirewallCommand(actualPeerPort, process.platform),
+          hint: `对端 "${peerName}" 已注册本机，但反向探测本机 (${activePeerBindHost}:${actualPeerPort}) 失败（${reverseProbe.error}），通常是本机防火墙拦截了入站端口，请执行 firewall.command 放行一次。`,
+        });
+      }
+
+      return {
+        action: 'pair',
+        ok: forwardProbe.online,
+        self_node: updated.node_name,
+        peer_name: peerName,
+        peer_url: peerUrl,
+        auto_initialized_local_listener: autoInitialized,
+        local_listening: localListening,
+        local_listen_url: localListening ? `http://${activePeerBindHost}:${actualPeerPort}` : '',
+        local_bind_error: localBindError,
+        forward_ok: forwardProbe.online,
+        forward_probe: forwardProbe,
+        reverse_registered: reverseRegistered,
+        reverse_probe: reverseProbe,
+        reverse_error: reverseError,
+        bidirectional_completed: bidirectionalCompleted,
+        ...(selfPairingCode ? { self_pairing_code: selfPairingCode } : {}),
+        ...(firewallHints.length > 0 ? { firewall_hints: firewallHints } : {}),
+        next_step: bidirectionalCompleted
+          ? `双向配对已全部自动完成！本机 (${updated.node_name}) ↔ 对端 (${peerName}) 均在线，现在可以直接在任意对话中使用跨电脑工具。`
+          : !forwardProbe.online
+            ? `已保存对端 "${peerName}"，但当前连通性探测失败（${forwardProbe.error}）。请先检查 VPN/局域网连通性与对端防火墙，完成后再调用 list_nodes 复测。`
+            : reverseRegistered && reverseProbe && !reverseProbe.online
+              ? '对端已自动添加本机，只需在本机防火墙放行入站端口即可完成双向直连，放行后在对话中调用 list_nodes 确认。'
+              : '本机已成功连通对端！若希望对方也能主动访问本机，请将 self_pairing_code 粘贴到对端电脑的对话中完成反向配对。',
+      };
+    }
+
+    if (action === 'remove_peer') {
+      const peerName = normalizeNodeName(body.peer_name);
+      if (!peerName) throw new Error('peer_name is required for remove_peer');
+      const peers = serializePeersMap(current.peers);
+      if (!peers[peerName]) {
+        throw new Error(`peer_not_found: 未找到名为 "${peerName}" 的远端节点`);
+      }
+      delete peers[peerName];
+      const nextAllowed = (current.allowed_peers || []).filter((n) => n !== peerName);
+      const updated = buildPersistableConfig(current, { peers, allowed_peers: nextAllowed });
+      saveNetworkConfig(updated, networkConfigPath);
+      refreshNetworkConfig();
+      return {
+        action: 'remove_peer',
+        ok: true,
+        removed_peer: peerName,
+        remaining_peers: Object.keys(peers),
+      };
+    }
+
+    if (action === 'disable') {
+      activePairTicket = null;
+      const updated = buildPersistableConfig(current, { enabled: false });
+      saveNetworkConfig(updated, networkConfigPath);
+      await syncPeerListener();
+      return {
+        action: 'disable',
+        ok: true,
+        hot_reloaded: true,
+        peer_listening: false,
+        preserved_peers: Object.keys(updated.peers),
+      };
+    }
+
+    throw new Error(`unsupported_action: 不支持的操作 "${action}"，可选值：inspect / init / create_pairing_code / pair / remove_peer / disable`);
+  }
+
   // ---- API Handlers ----
   async function handleListNodes() {
     refreshNetworkConfig();
@@ -724,9 +1402,10 @@ export async function createDispatcherApp(options = {}) {
       online: true,
       platform: process.platform,
       network_enabled: Boolean(netCfg.enabled && peerServer),
-      listen: peerServer ? `${netCfg.listen_host}:${actualPeerPort}` : '',
+      listen: peerServer ? `${activePeerBindHost}:${actualPeerPort}` : '',
       allow_remote_write: netCfg.allow_remote_write,
       config_path: netCfg.config_path,
+      ...(lastPeerBindError ? { bind_error: lastPeerBindError } : {}),
     };
     const peerEntries = Object.values(netCfg.peers);
     const peerStatuses = await Promise.all(peerEntries.map((p) => probeRemotePeer(p, netCfg.node_name)));
@@ -1414,6 +2093,10 @@ export async function createDispatcherApp(options = {}) {
     switch (route) {
       case '/api/nodes/list':
         return await handleListNodes();
+      case '/api/network/manage':
+        return await handleManageNetwork(body, isFromPeerSocket);
+      case '/api/network/complete-pair':
+        return await handleCompletePair(body, isFromPeerSocket);
       case '/api/conversations/list':
         return await handleListConversations(body, isFromPeerSocket);
       case '/api/conversations/get':
@@ -1485,91 +2168,7 @@ export async function createDispatcherApp(options = {}) {
   const localPort = localServer.address().port;
 
   // ---- 2. Optional Peer-to-Peer Direct Listener (LAN / Radmin VPN / Tailscale / ZeroTier) ----
-  let peerServer = null;
-  let actualPeerPort = 0;
-
-  const bindCheck = validatePeerBindConfig(netCfg);
-  if (bindCheck.error) {
-    logErr(bindCheck.error);
-  } else if (bindCheck.shouldListen) {
-    peerServer = http.createServer(async (req, res) => {
-      const currentNet = refreshNetworkConfig();
-      const shouldEncryptResponse = req.headers[ENCRYPTED_HEADER] === '1';
-      const replyToken = shouldEncryptResponse ? currentNet.token : '';
-      try {
-        if (!currentNet.enabled || !verifyBearerToken(req.headers.authorization, currentNet.token)) {
-          return sendJson(res, 401, { error: 'unauthorized' });
-        }
-
-        const callerPeerNode = normalizeNodeName(req.headers[NODE_HEADER] || '');
-        if (currentNet.allowed_peers.length > 0 && !currentNet.allowed_peers.includes(callerPeerNode)) {
-          return sendJson(res, 403, { error: `peer_not_allowed: 节点 "${callerPeerNode || '(unknown)'}" 不在 allowed_peers 白名单中` }, replyToken);
-        }
-
-        if (req.method === 'GET' && req.url === '/health') {
-          return sendJson(
-            res,
-            200,
-            {
-              ok: true,
-              node_name: currentNet.node_name,
-              platform: process.platform,
-              allow_remote_write: currentNet.allow_remote_write,
-            },
-            replyToken,
-          );
-        }
-
-        if (req.method !== 'POST') {
-          return sendJson(res, 405, { error: 'method_not_allowed' }, replyToken);
-        }
-
-        if (WRITE_ROUTES.has(req.url) && !currentNet.allow_remote_write) {
-          return sendJson(
-            res,
-            403,
-            { error: `remote_write_disabled: 节点 "${currentNet.node_name}" 当前配置为只读模式（allow_remote_write=false）` },
-            replyToken,
-          );
-        }
-
-        const raw = await readRawBody(req);
-        let body = {};
-        if (raw) {
-          if (req.headers[ENCRYPTED_HEADER] === '1') {
-            body = decryptPayload(raw, currentNet.token);
-          } else {
-            try {
-              body = JSON.parse(raw);
-            } catch {
-              return sendJson(res, 400, { error: 'invalid JSON body' }, replyToken);
-            }
-          }
-        }
-
-        const result = await dispatchRoute(req.url, body, true, callerPeerNode);
-        return sendJson(res, 200, result, replyToken);
-      } catch (err) {
-        return sendJson(res, err?.statusCode || 400, { error: sanitize(err?.message || String(err)) }, replyToken);
-      }
-    });
-
-    try {
-      await new Promise((resolve, reject) => {
-        peerServer.once('error', reject);
-        peerServer.listen(netCfg.listen_port, netCfg.listen_host, resolve);
-      });
-      actualPeerPort = peerServer.address().port;
-      log(
-        `peer listener active on http://${netCfg.listen_host}:${actualPeerPort} ` +
-        `(node=${netCfg.node_name}, remote_write=${netCfg.allow_remote_write})`,
-      );
-    } catch (err) {
-      logErr(`failed to bind peer listener on ${netCfg.listen_host}:${netCfg.listen_port}: ${err.message}`);
-      try { peerServer.close(); } catch { /* ignore */ }
-      peerServer = null;
-    }
-  }
+  await syncPeerListener();
 
   const bridgeInfo = {
     url: `http://127.0.0.1:${localPort}`,
@@ -1596,21 +2195,35 @@ export async function createDispatcherApp(options = {}) {
 
   async function close() {
     clearInterval(sweepTimer);
+    const activePeer = peerServer;
+    peerServer = null;
+    actualPeerPort = 0;
+    activePeerBindHost = '';
+    activePeerRequestedPort = -1;
     await Promise.all([
       new Promise((r) => localServer.close(() => r())),
-      peerServer ? new Promise((r) => peerServer.close(() => r())) : Promise.resolve(),
+      closePeerServerInstance(activePeer),
     ]);
   }
 
   return {
     localServer,
-    peerServer,
+    get peerServer() {
+      return peerServer;
+    },
     localPort,
-    peerPort: actualPeerPort,
+    get peerPort() {
+      return actualPeerPort;
+    },
     bridgeToken,
     bridgeUrl: `http://127.0.0.1:${localPort}`,
-    peerUrl: peerServer ? `http://${netCfg.listen_host}:${actualPeerPort}` : '',
-    nodeName: netCfg.node_name,
+    get peerUrl() {
+      return peerServer && actualPeerPort > 0 ? `http://${activePeerBindHost}:${actualPeerPort}` : '';
+    },
+    get nodeName() {
+      return netCfg.node_name;
+    },
+    syncPeerListener,
     close,
   };
 }

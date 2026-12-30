@@ -2,16 +2,17 @@
 
 English | [简体中文](./README.md)
 
-A zero-dependency global plugin for **Google Antigravity App (Desktop)** that enables independent top-level conversations to discover, read, message, wake up, and spawn tasks across **workspaces** and **peered machines**.
+A zero-dependency global plugin for **Google Antigravity App (Desktop)** that enables independent top-level conversations to discover, read, message, wake up, and spawn tasks across **workspaces** and **peered machines** — with AI-managed one-paste cross-machine pairing.
 
 ---
 
 ## Highlights
 
 - **Real Project & Conversation Discovery**: Reads Antigravity's local project definitions to surface custom project names, all attached workspace folders, and empty projects (while hiding internal sidecar projects).
-- **Local & Multi-Machine Direct Peer Collaboration**:
+- **AI-Managed Multi-Machine Direct Peer Setup (Live Hot-Reload & One-Paste Pairing)**:
   - Zero-config local-only mode by default (no open network ports, zero outbound traffic).
   - Universal **Direct Peer mode** works over any LAN or virtual LAN (**Radmin VPN**, **Tailscale**, **ZeroTier**, **WireGuard**, or local Wi-Fi/Ethernet) with no central server required.
+  - Built-in local-only `manage_network` MCP tool automatically inspects OS & routable interfaces (skipping local-only WSL/Docker/proxy TUN adapters), live hot-reloads the peer listener without restarting the plugin, and completes **bidirectional pairing in a single paste** via a 10-minute one-time pairing code.
 - **Unified Single-Line Attribution Header**:
   - Every relayed prompt starts with `[跨对话 AI 消息 | 来源: <project> / <conversation>]` (prefixed with `<node>` for cross-machine calls) and stays in the target conversation's chat history.
   - Default sync workflow uses `read_conversation` and `wait_conversation`; optional async callbacks add `| Reply-To: <target>` to the same header line.
@@ -21,7 +22,7 @@ A zero-dependency global plugin for **Google Antigravity App (Desktop)** that en
   - Automatically discovers newer models from local conversation transcripts without manual updates.
 - **Security & Loop Protection**:
   - Peer listener refuses public IP binds by default (private/VPN IPs only), authenticates with Bearer tokens, and encrypts payloads end-to-end with **AES-256-GCM**.
-  - Supports read-only peer mode (`allow_remote_write: false`) and explicit peer allowlists (`allowed_peers`).
+  - `manage_network` is strictly localhost-only (remote peer requests are rejected with `403`); supports read-only peer mode (`allow_remote_write: false`) and explicit peer allowlists (`allowed_peers`).
   - Persistent anti-loop hop caps (default 6), per-pair/global rate limiting, 5-second deduplication, strict `execFile` arg-array invocation, and automatic secret redaction.
 
 ---
@@ -40,29 +41,36 @@ Open Antigravity App → **Plugins > Installed** → ensure **Conversation Relay
 
 ---
 
-## Multi-Machine Setup (Radmin VPN / Tailscale / ZeroTier / LAN)
+## Multi-Machine Setup (AI-Managed, Minimal Human Steps)
 
-1. Connect both machines via a shared LAN or virtual LAN (e.g., **Radmin VPN** on Windows, **Tailscale** / **ZeroTier** across Windows/macOS/Linux).
-2. Run `init` on each machine to auto-detect its private/VPN IP and generate a strong token:
-   ```bash
-   node scripts/setup-network.mjs init --name desktop
-   ```
-3. Exchange and run the printed `add-peer` command on each side:
-   ```bash
-   node scripts/setup-network.mjs add-peer --name desktop --url http://26.0.0.10:19420 --token <peer-token>
-   ```
-4. Toggle **Conversation Relay** off/on in Antigravity App on both machines, then check connectivity:
-   ```bash
-   node scripts/setup-network.mjs status
-   ```
+### 1. Connect Both Machines to a Shared LAN or Virtual LAN
+
+- **Windows ↔ Windows (Recommended)**: [**Radmin VPN**](https://www.radmin-vpn.com/) (free, no account needed; `winget install --id Famatech.RadminVPN --exact`) → open app → **Network → Create network** on Machine A → **Join network** on Machine B.
+- **Linux / macOS / Cross-OS (Recommended)**: [**Tailscale**](https://tailscale.com/download) (free personal plan; Radmin VPN is Windows-only):
+  - Linux: `curl -fsSL https://tailscale.com/install.sh | sh && sudo tailscale up`
+  - Windows: `winget install --id Tailscale.Tailscale --exact`
+  - macOS: `brew install --cask tailscale` or Mac App Store
+  - Sign in with the same account on both machines.
+- **Same Wi-Fi / Router**: No VPN required; use your LAN IP (`192.168.x.x` / `10.x.x.x`) directly.
+
+### 2. One-Paste Bidirectional Pairing Inside Antigravity Chat
+
+1. **On Machine A**, ask Antigravity: *"Enable cross-machine relay as `desktop` and give me a pairing code."*
+   - The AI calls `manage_network(action="init", node_name="desktop")`, hot-starts the peer listener live, and returns a single 10-minute pairing code (`conv-relay-pair:v1:...`).
+2. **On Machine B**, paste that code into Antigravity chat: *"Pair with `conv-relay-pair:v1:...`"*
+   - The AI calls `manage_network(action="pair", pairing_code=...)`, automatically picks the matching VPN/LAN interface, hot-starts Machine B's listener, adds Machine A, and completes reverse registration back on Machine A in one step!
+3. If either side's firewall blocks inbound TCP `19420`, the tool pinpoints which machine needs a rule and prints the exact command (`New-NetFirewallRule` on Windows or `sudo ufw allow 19420/tcp` on Linux).
+
+*(Prefer CLI? `node scripts/setup-network.mjs init --name desktop` and `node scripts/setup-network.mjs add-peer --code "conv-relay-pair:v1:..."` are also available.)*
 
 ---
 
 ## MCP Tools (`conv-relay_relay`)
 
-Every tool except `list_nodes` accepts an optional `node` parameter to execute transparently on a remote peer:
+Every conversation tool accepts an optional `node` parameter to execute transparently on a remote peer:
 
 - `list_nodes` — List local and paired remote machines with live online status and latency.
+- `manage_network` — Local-only network inspector, live hot-reload listener setup, one-paste bidirectional pairing, peer removal, and disable toggle.
 - `list_projects` — List real Antigravity workspace projects and folders.
 - `list_conversations` — List active conversations with project names, status, and keyword/project filtering.
 - `list_models` — List 22 verified concrete models and locally auto-discovered models.

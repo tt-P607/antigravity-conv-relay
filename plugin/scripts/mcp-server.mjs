@@ -8,8 +8,8 @@ const SERVER_INFO = {
 
 const SERVER_INSTRUCTIONS = [
   'Conversation Relay connects independent Antigravity App conversations across workspaces on this machine and optionally across peered machines over LAN/VPN.',
-  'Workflow: call list_nodes to inspect online machines (optional), list_projects / list_conversations to find targets, read_conversation to inspect replies, send_message or create_conversation (defaults to gemini-helium-high) with optional model selection, and wait_conversation to fetch finished replies directly.',
-  'All tools accept an optional `node` parameter to operate on a configured remote peer machine (omit for local). Cross-machine send_message also accepts "<node>:<conversation_id>" directly.',
+  'Workflow: call list_nodes to inspect online machines (optional), manage_network to inspect/auto-configure/pair cross-machine networking without CLI commands or plugin restarts, list_projects / list_conversations to find targets, read_conversation to inspect replies, send_message or create_conversation (defaults to gemini-helium-high) with optional model selection, and wait_conversation to fetch finished replies directly.',
+  'All conversation tools accept an optional `node` parameter to operate on a configured remote peer machine (omit for local). Cross-machine send_message also accepts "<node>:<conversation_id>" directly.',
   'Only pass request_reply=true when you explicitly want the recipient to wake you up asynchronously later via send_message.',
 ].join('\n');
 
@@ -27,6 +27,65 @@ const TOOLS = [
     inputSchema: {
       type: 'object',
       properties: {},
+    },
+  },
+  {
+    name: 'manage_network',
+    description:
+      'Local-only cross-machine setup & pairing manager (live hot-reload without restarting the plugin). Use "inspect" to detect OS, VPN/LAN interfaces, and exact install links; "init" to auto-bind a private/VPN IP, hot-start the peer listener, and generate a 1-paste bidirectional pairing code; "pair" to consume a pairing code from another computer (auto-initializing this machine and completing reverse pairing in one step); "create_pairing_code", "remove_peer", or "disable".',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: {
+          type: 'string',
+          enum: ['inspect', 'init', 'create_pairing_code', 'pair', 'remove_peer', 'disable'],
+          description:
+            'Network management action: "inspect" (detect OS/interfaces/VPN status), "init" (enable/update local peer listener and issue pairing code), "create_pairing_code" (issue fresh 10-minute 1-paste pairing code), "pair" (pair with another computer via pairing_code or manual peer_url/peer_token), "remove_peer", or "disable".',
+        },
+        node_name: {
+          type: 'string',
+          description: 'Optional local node name (for init / pair auto-init; defaults to sanitized hostname).',
+        },
+        listen_host: {
+          type: 'string',
+          description: 'Optional local private/VPN IP to bind (for init / pair auto-init; auto-detected when omitted).',
+        },
+        listen_port: {
+          type: 'integer',
+          description: 'Optional TCP port for peer listener (default 19420).',
+          minimum: 0,
+          maximum: 65535,
+        },
+        allow_remote_write: {
+          type: 'boolean',
+          description: 'Whether paired remote computers may send messages / create conversations on this machine (default true).',
+        },
+        rotate_token: {
+          type: 'boolean',
+          description: 'Force regenerating this machine peer access token during init (default false).',
+        },
+        pairing_code: {
+          type: 'string',
+          description: 'For action="pair": the conv-relay-pair:v1:... pairing code copied from the other computer.',
+        },
+        peer_name: {
+          type: 'string',
+          description: 'For action="pair" or "remove_peer": remote node name (optional override when using pairing_code).',
+        },
+        peer_url: {
+          type: 'string',
+          description: 'For manual action="pair" without pairing_code: remote peer URL (e.g. "http://26.x.x.x:19420").',
+        },
+        peer_token: {
+          type: 'string',
+          description: 'For manual action="pair" without pairing_code: remote peer Bearer token.',
+        },
+        description: {
+          type: 'string',
+          description: 'Optional human note for the remote peer (e.g. "Office desktop").',
+        },
+      },
+      required: ['action'],
     },
   },
   {
@@ -326,6 +385,7 @@ const TOOLS = [
 
 const TOOL_ROUTES = {
   list_nodes: '/api/nodes/list',
+  manage_network: '/api/network/manage',
   list_conversations: '/api/conversations/list',
   list_projects: '/api/projects/list',
   list_models: '/api/models/list',

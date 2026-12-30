@@ -6,6 +6,7 @@ import { readJsonSafeSync, resolvePluginDataDir, writeJsonAtomicSync } from './s
 
 export const NETWORK_CONFIG_FILENAME = 'network.json';
 export const DEFAULT_PEER_PORT = 19420;
+export const PAIRING_CODE_PREFIX = 'conv-relay-pair:v1:';
 export const ENCRYPTED_HEADER = 'x-conv-relay-encrypted';
 export const NODE_HEADER = 'x-conv-relay-node';
 export const PROTOCOL_HEADER = 'x-conv-relay-protocol';
@@ -49,33 +50,345 @@ export function isPrivateOrVpnIp(host) {
   return false;
 }
 
+export function isLocalVirtualAdapter(ifaceName, ip) {
+  const name = String(ifaceName || '').toLowerCase();
+  const addr = String(ip || '').trim();
+  if (addr.startsWith('26.') || name.includes('radmin')) return false;
+  if (addr.startsWith('100.') || name.includes('tailscale')) return false;
+  if (name.includes('zerotier') || name.includes('wireguard') || /\bwg\d*\b/.test(name)) return false;
+
+  if (addr.startsWith('198.18.') || addr.startsWith('198.19.')) return true;
+  return (
+    name.includes('vethernet') ||
+    name.includes('wsl') ||
+    name.includes('hyper-v') ||
+    name.includes('docker') ||
+    name.startsWith('br-') ||
+    name.startsWith('veth') ||
+    name.includes('vmware') ||
+    name.includes('vmnet') ||
+    name.includes('virtualbox') ||
+    name.includes('vbox') ||
+    name.includes('clash') ||
+    name.includes('mihomo') ||
+    name.includes('sing-box') ||
+    name.includes('singbox') ||
+    name.includes('flclash') ||
+    name.includes('loopback') ||
+    name.includes('npcap')
+  );
+}
+
 export function classifyNetworkAddress(ifaceName, ip) {
   const name = String(ifaceName || '').toLowerCase();
-  if (ip.startsWith('26.') || name.includes('radmin')) return 'Radmin VPN';
-  if (ip.startsWith('100.') || name.includes('tailscale')) return 'Tailscale / CGNAT';
+  const addr = String(ip || '').trim();
+  if (addr.startsWith('26.') || name.includes('radmin')) return 'Radmin VPN';
+  if ((addr.startsWith('100.') && isPrivateOrVpnIp(addr)) || name.includes('tailscale')) return 'Tailscale / CGNAT';
   if (name.includes('zerotier')) return 'ZeroTier';
-  if (name.includes('wireguard') || name.includes('wg')) return 'WireGuard';
-  if (ip.startsWith('192.168.') || ip.startsWith('10.') || ip.startsWith('172.')) return 'LAN';
+  if (name.includes('wireguard') || /\bwg\d*\b/.test(name)) return 'WireGuard';
+  if (isLocalVirtualAdapter(ifaceName, addr)) return 'Virtual/Proxy';
+  if (addr.startsWith('192.168.') || addr.startsWith('10.') || addr.startsWith('172.')) return 'LAN';
   return 'Other';
 }
 
-export function listLocalNetworkCandidates() {
+export function listLocalNetworkCandidates({ includeVirtual = false } = {}) {
   const ifaces = os.networkInterfaces();
   const list = [];
   for (const [name, addrs] of Object.entries(ifaces)) {
     for (const addr of addrs || []) {
       if (addr.internal || addr.family !== 'IPv4') continue;
       if (!isPrivateOrVpnIp(addr.address)) continue;
+      const kind = classifyNetworkAddress(name, addr.address);
+      if (!includeVirtual && kind === 'Virtual/Proxy') continue;
       list.push({
         interface: name,
         ip: addr.address,
-        kind: classifyNetworkAddress(name, addr.address),
+        kind,
       });
     }
   }
-  const priority = { 'Radmin VPN': 0, 'Tailscale / CGNAT': 1, ZeroTier: 2, WireGuard: 3, LAN: 4, Other: 5 };
-  list.sort((a, b) => (priority[a.kind] ?? 9) - (priority[b.kind] ?? 9));
+  const priority = {
+    'Radmin VPN': 0,
+    'Tailscale / CGNAT': 1,
+    ZeroTier: 2,
+    WireGuard: 3,
+    LAN: 4,
+    Other: 5,
+    'Virtual/Proxy': 9,
+  };
+  list.sort((a, b) => (priority[a.kind] ?? 8) - (priority[b.kind] ?? 8));
   return list;
+}
+
+export function listIgnoredVirtualInterfaces() {
+  return listLocalNetworkCandidates({ includeVirtual: true }).filter((c) => c.kind === 'Virtual/Proxy');
+}
+
+export function selectBestLocalCandidate(candidates, peerUrl = '') {
+  const list = Array.isArray(candidates) ? candidates : [];
+  let peerHost = '';
+  if (peerUrl) {
+    try {
+      peerHost = new URL(peerUrl).hostname.toLowerCase();
+    } catch {
+      peerHost = '';
+    }
+  }
+
+  if (peerHost === '127.0.0.1' || peerHost === 'localhost') {
+    return { interface: 'loopback', ip: '127.0.0.1', kind: 'Loopback' };
+  }
+
+  if (peerHost) {
+    const peerKind = classifyNetworkAddress('', peerHost);
+    const sameKind = list.filter((c) => c.kind === peerKind);
+    if (sameKind.length > 0) {
+      if (peerKind === 'LAN') {
+        const prefix24 = peerHost.split('.').slice(0, 3).join('.') + '.';
+        const sameSubnet = sameKind.find((c) => c.ip.startsWith(prefix24));
+        if (sameSubnet) return sameSubnet;
+      }
+      return sameKind[0];
+    }
+  }
+
+  return list[0] || null;
+}
+
+export function encodePairingCode({ node_name, url, token, pair_secret = '' }) {
+  const payload = {
+    v: 1,
+    n: normalizeNodeName(node_name),
+    u: String(url || '').trim().replace(/\/+$/, ''),
+    t: String(token || '').trim(),
+  };
+  if (pair_secret) {
+    payload.p = String(pair_secret).trim();
+  }
+  if (!payload.n || !payload.u || payload.t.length < 16) {
+    throw new Error('invalid_pairing_payload: node_name, url, and token (>=16 chars) are required');
+  }
+  const encoded = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+  return `${PAIRING_CODE_PREFIX}${encoded}`;
+}
+
+export function decodePairingCode(rawInput) {
+  const cleaned = String(rawInput || '')
+    .trim()
+    .replace(/^[`"'<\s]+|[`"'>\s]+$/g, '');
+  if (!cleaned.startsWith(PAIRING_CODE_PREFIX)) {
+    throw new Error(`invalid_pairing_code: 配对码必须以 "${PAIRING_CODE_PREFIX}" 开头`);
+  }
+  const b64 = cleaned.slice(PAIRING_CODE_PREFIX.length).trim();
+  let parsed;
+  try {
+    parsed = JSON.parse(Buffer.from(b64, 'base64url').toString('utf8'));
+  } catch {
+    throw new Error('invalid_pairing_code: 配对码内容损坏或复制不完整');
+  }
+  if (!parsed || parsed.v !== 1) {
+    throw new Error('unsupported_pairing_code_version: 不支持的配对码格式');
+  }
+  const nodeName = normalizeNodeName(parsed.n);
+  const url = String(parsed.u || '').trim().replace(/\/+$/, '');
+  const token = String(parsed.t || '').trim();
+  const pairSecret = String(parsed.p || '').trim();
+
+  let parsedUrl;
+  try {
+    parsedUrl = new URL(url);
+  } catch {
+    throw new Error('invalid_pairing_code: 配对码中的节点 URL 格式无效');
+  }
+  if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
+    throw new Error('invalid_pairing_code: 节点 URL 必须为 http:// 或 https://');
+  }
+  if (!nodeName || token.length < 16) {
+    throw new Error('invalid_pairing_code: 配对码缺少有效的节点名或密钥');
+  }
+  return {
+    node_name: nodeName,
+    url,
+    host: parsedUrl.hostname,
+    token,
+    pair_secret: pairSecret,
+  };
+}
+
+export function getFirewallCommand(port = DEFAULT_PEER_PORT, platform = process.platform) {
+  const p = Number.parseInt(String(port || DEFAULT_PEER_PORT), 10) || DEFAULT_PEER_PORT;
+  if (platform === 'win32') {
+    return {
+      platform: 'win32',
+      requires_elevation: true,
+      command: `New-NetFirewallRule -DisplayName "Antigravity Conv-Relay Peer" -Direction Inbound -Protocol TCP -LocalPort ${p} -Action Allow`,
+      elevated_launcher: `Start-Process powershell -Verb RunAs -ArgumentList '-NoProfile -Command New-NetFirewallRule -DisplayName ''Antigravity Conv-Relay Peer'' -Direction Inbound -Protocol TCP -LocalPort ${p} -Action Allow'`,
+      note: '在 Windows 上仅当对端探测超时时执行一次，需在系统 UAC 弹窗点击“是”。',
+    };
+  }
+  if (platform === 'linux') {
+    return {
+      platform: 'linux',
+      requires_elevation: true,
+      command: `sudo ufw allow ${p}/tcp`,
+      firewalld_command: `sudo firewall-cmd --add-port=${p}/tcp --permanent && sudo firewall-cmd --reload`,
+      note: '仅当本机启用了 ufw 或 firewalld 且对端探测超时时执行。',
+    };
+  }
+  return {
+    platform,
+    requires_elevation: false,
+    command: '',
+    note: 'macOS 防火墙会在首次收到入站连接时自动弹窗，点击“允许”即可。',
+  };
+}
+
+export function detectVpnClients(candidates = listLocalNetworkCandidates(), platform = process.platform) {
+  const radminCand = candidates.find((c) => c.kind === 'Radmin VPN') || null;
+  const tailscaleCand = candidates.find((c) => c.kind === 'Tailscale / CGNAT') || null;
+  const zerotierCand = candidates.find((c) => c.kind === 'ZeroTier') || null;
+
+  const existsAny = (paths) => paths.some((p) => {
+    try {
+      return fs.existsSync(p);
+    } catch {
+      return false;
+    }
+  });
+
+  let radminInstalled = Boolean(radminCand);
+  let tailscaleInstalled = Boolean(tailscaleCand);
+
+  if (platform === 'win32') {
+    radminInstalled = radminInstalled || existsAny([
+      'C:\\Program Files (x86)\\Radmin VPN\\RvControlSvc.exe',
+      'C:\\Program Files (x86)\\Radmin VPN\\RvRvpnGui.exe',
+      'C:\\Program Files\\Radmin VPN\\RvControlSvc.exe',
+      'C:\\Program Files\\Radmin VPN\\RvRvpnGui.exe',
+    ]);
+    tailscaleInstalled = tailscaleInstalled || existsAny([
+      'C:\\Program Files\\Tailscale\\tailscale.exe',
+      'C:\\Program Files\\Tailscale IPN\\tailscale.exe',
+    ]);
+  } else if (platform === 'linux') {
+    tailscaleInstalled = tailscaleInstalled || existsAny([
+      '/usr/bin/tailscale',
+      '/usr/local/bin/tailscale',
+      '/snap/bin/tailscale',
+    ]);
+  } else if (platform === 'darwin') {
+    tailscaleInstalled = tailscaleInstalled || existsAny([
+      '/Applications/Tailscale.app',
+      '/usr/local/bin/tailscale',
+      '/opt/homebrew/bin/tailscale',
+    ]);
+  }
+
+  return {
+    radmin_vpn: {
+      supported_on_os: platform === 'win32',
+      installed: radminInstalled,
+      connected: Boolean(radminCand),
+      ip: radminCand?.ip || '',
+    },
+    tailscale: {
+      supported_on_os: true,
+      installed: tailscaleInstalled,
+      connected: Boolean(tailscaleCand),
+      ip: tailscaleCand?.ip || '',
+    },
+    zerotier: {
+      supported_on_os: true,
+      connected: Boolean(zerotierCand),
+      ip: zerotierCand?.ip || '',
+    },
+  };
+}
+
+export function getRecommendedVpnGuide(platform = process.platform) {
+  if (platform === 'win32') {
+    return {
+      platform: 'win32',
+      primary: {
+        name: 'Radmin VPN',
+        best_for: 'Windows ↔ Windows（完全免费、免注册账号、最轻量）',
+        official_url: 'https://www.radmin-vpn.com/',
+        install_command: 'winget install --id Famatech.RadminVPN --exact --accept-package-agreements --accept-source-agreements',
+        human_steps: [
+          '打开 Radmin VPN，点击顶部“网络”',
+          '第一台电脑点击“创建网络”，自定义一个网络名称和密码',
+          '另一台 Windows 电脑安装后点击“网络 → 加入网络”，输入相同的网络名称和密码',
+          '两台电脑列表里都出现绿色在线状态和 26.x.x.x IP 后即完成',
+        ],
+      },
+      cross_os_alternative: {
+        name: 'Tailscale',
+        best_for: 'Windows ↔ Linux / macOS 跨系统互联（个人免费）',
+        official_url: 'https://tailscale.com/download/windows',
+        install_command: 'winget install --id Tailscale.Tailscale --exact --accept-package-agreements --accept-source-agreements',
+        human_steps: [
+          '安装完成后点击托盘区 Tailscale 图标登录（Google / GitHub / Microsoft 账号）',
+          '另一台电脑登录同一个账号即可自动分配 100.x.x.x 内网 IP',
+        ],
+      },
+      same_lan_note: '如果两台电脑连在同一个 Wi-Fi / 路由器下，无需安装任何 VPN，直接使用 192.168.x.x 局域网 IP 即可。',
+    };
+  }
+
+  if (platform === 'linux') {
+    return {
+      platform: 'linux',
+      primary: {
+        name: 'Tailscale',
+        best_for: 'Linux 首选（Radmin VPN 仅支持 Windows；Tailscale 个人免费、官方一键脚本、支持 Win/macOS/Linux 互通）',
+        official_url: 'https://tailscale.com/download/linux',
+        install_command: 'curl -fsSL https://tailscale.com/install.sh | sh && sudo tailscale up',
+        human_steps: [
+          '运行上述命令后，打开终端输出的登录链接并登录账号（Google / GitHub / Microsoft）',
+          '另一台电脑安装 Tailscale 并登录同一账号，即自动分配 100.x.x.x 内网 IP',
+        ],
+      },
+      same_lan_note: '如果两台电脑在同一局域网下，无需安装 VPN，直接使用局域网 IP 即可。',
+    };
+  }
+
+  return {
+    platform,
+    primary: {
+      name: 'Tailscale',
+      best_for: 'macOS 首选（个人免费，与 Windows / Linux 无缝互通）',
+      official_url: 'https://tailscale.com/download/macos',
+      install_command: 'brew install --cask tailscale',
+      app_store_url: 'https://apps.apple.com/us/app/tailscale/id1475387142',
+      human_steps: [
+        '打开 Tailscale，在顶部菜单栏点击图标登录账号',
+        '另一台电脑登录同一账号，即自动分配 100.x.x.x 内网 IP',
+      ],
+    },
+    same_lan_note: '如果两台电脑在同一局域网下，无需安装 VPN，直接使用局域网 IP 即可。',
+  };
+}
+
+export function inspectLocalEnvironment(platform = process.platform) {
+  const candidates = listLocalNetworkCandidates();
+  const ignoredVirtual = listIgnoredVirtualInterfaces();
+  const vpnClients = detectVpnClients(candidates, platform);
+  const defaultNodeName = normalizeNodeName(os.hostname()) || 'node-1';
+  const bestCandidate = candidates[0] || null;
+  const hasVpn = Boolean(vpnClients.radmin_vpn.connected || vpnClients.tailscale.connected || vpnClients.zerotier.connected);
+
+  return {
+    platform,
+    hostname: os.hostname(),
+    default_node_name: defaultNodeName,
+    has_vpn_connected: hasVpn,
+    best_candidate: bestCandidate,
+    candidates,
+    ignored_virtual_interfaces: ignoredVirtual,
+    vpn_clients: vpnClients,
+    firewall: getFirewallCommand(DEFAULT_PEER_PORT, platform),
+    recommended_vpn_guide: getRecommendedVpnGuide(platform),
+  };
 }
 
 export function normalizeNodeName(name) {
